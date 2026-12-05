@@ -19,6 +19,28 @@ uv run python verify_insertions.py
 
 The validation seats the mock stack from a small lateral and rotational offset, then checks all 14 insertion paths against MuJoCo collision geometry. It also checks that offset paths contact their receivers.
 
+## Run one closed-loop insertion
+
+```bash
+# No renderer or camera required
+uv run python tie_rod_trial.py --pose ground-truth
+
+# Wrist RGB with a nominal fixture location and calibrated camera
+mkdir -p outputs
+MUJOCO_GL=egl uv run python tie_rod_trial.py --pose wrist-rgb --wrist-image outputs/bore.png
+
+# Optional metric depth refines the estimated top plane
+MUJOCO_GL=egl uv run python tie_rod_trial.py --pose wrist-rgb --depth
+```
+
+The trial starts with the stack fixtured and the rod already held. A simulated weld represents the initial grasp. The arm moves using robosuite's Cartesian controller, the rod participates in MuJoCo contact, and the trial checks that it stays seated after the weld is released and the arm retreats. Selecting `wrist-rgb` replaces the ground-truth mouth estimate with a bore fit in the wrist image. The estimated insertion axis comes from the fixture calibration in both wrist modes.
+
+`insertion_skills.py` provides alignment and guarded insertion against a pose source and an arm interface. `wrist_bore.py` fits the visible opening near the nominal location using RGB contours, so the baseline has no learned segmentation dependency. The trial shifts the fixture slightly from its nominal location and uses ground truth for scoring.
+
+```bash
+uv run pytest -q
+```
+
 ## Render the replay and camera views
 
 Run these commands on a headless Linux host with an NVIDIA driver and EGL available.
