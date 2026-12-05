@@ -37,6 +37,7 @@ MATERIALS = {
     INSULATOR: ("insulator_finish", "0.29", "0.48"),
 }
 TIE_ANGLES = (32.5, 212.5, 302.5, 122.5, 347.5, 167.5, 77.5, 257.5)
+TIE_BORE_RADII = (4.7,) * 4 + (8.5,) * 4
 SIDE_ANGLES = (55, 100, 8, 185, 358, 178)
 BOSS_DEPTH = 8
 MATING_FRICTION = "0.12 0.003 0.0001"
@@ -191,10 +192,9 @@ def add_male_boss(asset, body, angles):
 
 def add_receiver(asset, body, kind, name):
     outline = Point(0, 0).buffer(76, quad_segs=12)
-    for index, angle in enumerate(TIE_ANGLES):
+    for angle, radius in zip(TIE_ANGLES, TIE_BORE_RADII):
         theta = angle * pi / 180
         # Nut-down pieces have to pass their wider head through the opening.
-        radius = 4.7 if index < 4 else 8.5
         bore = Point(66 * cos(theta), 66 * sin(theta)).buffer(radius, quad_segs=4)
         outline = outline.difference(bore)
 

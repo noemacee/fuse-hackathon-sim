@@ -31,6 +31,27 @@ class WristFrame:
         return self.rotation @ np.array((x, -y, -1))
 
 
+def shows_open_aperture(gray: np.ndarray, center, axes, angle: float) -> bool:
+    """Check for a dark interior and a visible rim, including at the center."""
+    y, x = np.ogrid[:gray.shape[0], :gray.shape[1]]
+    dx, dy = x - center[0], y - center[1]
+    cosine, sine = np.cos(np.deg2rad(angle)), np.sin(np.deg2rad(angle))
+    u = 2 * (cosine * dx + sine * dy) / axes[0]
+    v = 2 * (-sine * dx + cosine * dy) / axes[1]
+    rho = np.hypot(u, v)
+    core = gray[rho < 0.37]
+    inside = gray[(rho > 0.53) & (rho < 0.84)]
+    lip = gray[(rho > 1.07) & (rho < 1.34)]
+    if min(core.size, inside.size, lip.size) < 5:
+        return False
+    inner = float(np.median(inside))
+    rim = np.percentile(lip, 65)
+    center = np.percentile(core, 75)
+    # A fitted shaft can leave a dark annulus, and a recessed cap can look
+    # darker than the rim. An open aperture must also be dark at its center.
+    return rim - inner >= 24 and center <= 0.52 * rim and center - inner <= 26
+
+
 def find_bore(frame: WristFrame, prior: BorePose, radius: float) -> tuple[np.ndarray, float]:
     """Segment a dark opening and select the ellipse matching the projection prior."""
     expected = frame.project(prior.mouth)
@@ -47,7 +68,9 @@ def find_bore(frame: WristFrame, prior: BorePose, radius: float) -> tuple[np.nda
         raise InsertionFailed("the expected bore is too small to resolve")
     expected_axes = cv2.fitEllipse(rim)[1]
     expected_aspect = min(expected_axes) / max(expected_axes)
-    half_width = max(17, int(3.0 * np.sqrt(expected_area / np.pi)))
+    radius_px = float(np.sqrt(expected_area / np.pi))
+    half_width = max(17, int(3.0 * radius_px))
+    max_center_shift = radius_px * (0.008 / radius)
     x0, y0 = np.maximum(0, expected.astype(int) - half_width)
     x1, y1 = np.minimum(frame.rgb.shape[1::-1], expected.astype(int) + half_width + 1)
     crop = frame.rgb[y0:y1, x0:x1]
@@ -64,22 +87,22 @@ def find_bore(frame: WristFrame, prior: BorePose, radius: float) -> tuple[np.nda
         contours, _ = cv2.findContours(foreground, cv2.RETR_LIST, cv2.CHAIN_APPROX_NONE)
         for contour in contours:
             area = cv2.contourArea(contour)
-            if len(contour) < 5 or not 0.40 * expected_area < area < 1.75 * expected_area:
+            if len(contour) < 5 or not 0.58 * expected_area < area < 1.35 * expected_area:
                 continue
-            center, axes, _ = cv2.fitEllipse(contour)
+            center, axes, angle = cv2.fitEllipse(contour)
             aspect = min(axes) / max(axes)
             if aspect < 0.48 * expected_aspect:
                 continue
             pixel = np.array(center) + (x0, y0)
             distance = np.linalg.norm(pixel - expected)
-            if distance > 0.66 * half_width:
+            if distance > max_center_shift or not shows_open_aperture(gray, center, axes, angle):
                 continue
             score = distance / half_width + abs(np.log(area / expected_area)) + abs(np.log(aspect / expected_aspect))
             candidates.append((score, pixel))
     if not candidates:
-        raise InsertionFailed("no bore-shaped contour found in the wrist RGB search region")
+        raise InsertionFailed("no clear opening of the expected size in the selected wrist region")
     _, pixel = min(candidates, key=lambda candidate: candidate[0])
-    return pixel, float(np.sqrt(expected_area / np.pi))
+    return pixel, radius_px
 
 
 def estimate_bore(frame: WristFrame, prior: BorePose, radius: float) -> tuple[BorePose, np.ndarray]:
@@ -101,6 +124,12 @@ def estimate_bore(frame: WristFrame, prior: BorePose, radius: float) -> tuple[Bo
                 around_rim.append(height)
         if len(around_rim) >= 6:
             plane = plane + np.median(around_rim) * prior.outward
+            x, y = np.round(pixel).astype(int)
+            center_depth = frame.depth[y, x]
+            if np.isfinite(center_depth) and center_depth > 0:
+                center = frame.origin + center_depth * frame.ray(pixel)
+                if (center - plane) @ prior.outward >= -0.002:
+                    raise InsertionFailed("depth shows a surface across the expected opening")
     ray = frame.ray(pixel)
     incidence = ray @ prior.outward
     if abs(incidence) < 0.15:

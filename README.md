@@ -37,6 +37,17 @@ The trial starts with the stack fixtured and the rod already held. A simulated w
 
 `insertion_skills.py` provides alignment and guarded insertion against a pose source and an arm interface. `wrist_bore.py` fits the visible opening near the nominal location using RGB contours, so the baseline has no learned segmentation dependency. The trial shifts the fixture slightly from its nominal location and uses ground truth for scoring.
 
+### Check the hole before moving
+
+Each tie-rod step requests a specific fixture slot and size class. The ground-truth source checks the bore and fitted rods in the scene. The wrist source searches only near the requested slot and requires an opening of the expected projected size with a visible rim and a clear center. Optional depth can rule out a surface across the opening. An unconfirmed slot stops the step before alignment, so the skill never falls back to a neighboring hole.
+
+Both of these wrist RGB cases should report rejection before motion.
+
+```bash
+MUJOCO_GL=egl uv run python tie_rod_trial.py --pose wrist-rgb --case fitted
+MUJOCO_GL=egl uv run python tie_rod_trial.py --pose wrist-rgb --case wrong-size
+```
+
 ```bash
 uv run pytest -q
 ```

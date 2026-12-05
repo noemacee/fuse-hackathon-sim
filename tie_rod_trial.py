@@ -12,9 +12,10 @@ from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 from robosuite.controllers import load_composite_controller_config
 
+from bore_selection import BoreSize, HoleObservation, HoleRequest, require_open_hole
 from fuse_demo import part_pose, seat
-from fuse_scene import PIECES, SCALE, TABLE_Z, FuseAssemblyPractice, vector
-from insertion_skills import BorePose, InsertSettings, PoseSource, run_insertion
+from fuse_scene import PIECES, SCALE, TABLE_Z, TIE_BORE_RADII, FuseAssemblyPractice, vector
+from insertion_skills import BorePose, InsertionFailed, InsertSettings, PoseSource, run_insertion
 from wrist_bore import WristFrame, estimate_bore
 
 
@@ -30,10 +31,16 @@ TIP_FROM_TCP = 0.133
 WRIST = "robot0_eye_in_hand"
 EXPECTED_SEAT = seat(ROD_INDEX)[0][2]
 DEPTH = STACK_TOP - EXPECTED_SEAT - 0.0004
+ROD_REQUEST = HoleRequest(
+    ROD_INDEX - 4, BoreSize.SMALL if PIECES[ROD_INDEX][1] == "rod_up" else BoreSize.LARGE
+)
+TIE_RODS = tuple(name for name, kind, _, _ in PIECES if kind in {"rod_up", "rod_down"})
 
 
-def nominal_bore() -> BorePose:
-    center, _, _ = seat(ROD_INDEX)
+def nominal_bore(slot: int = ROD_REQUEST.slot) -> BorePose:
+    if not 1 <= slot <= len(TIE_BORE_RADII):
+        raise ValueError(f"unknown tie-rod hole {slot}")
+    center, _, _ = seat(slot + 4)
     return BorePose(np.array((center[0], center[1], STACK_TOP)), UP)
 
 
@@ -168,19 +175,41 @@ class MujocoInsertionArm:
 
 
 class GroundTruthBore:
-    def __init__(self, arm: MujocoInsertionArm):
+    def __init__(self, arm: MujocoInsertionArm, request: HoleRequest = ROD_REQUEST):
         self.arm = arm
+        self.request = request
 
-    def estimate(self) -> BorePose:
+    def pose(self) -> BorePose:
         fixture = self.arm.model.body(TOP).id
-        local = nominal_bore().mouth - seat(3)[0]
+        local = nominal_bore(self.request.slot).mouth - seat(3)[0]
         rotation = self.arm.data.xmat[fixture].reshape(3, 3)
         return BorePose(self.arm.data.xpos[fixture] + rotation @ local, rotation @ UP)
 
+    def estimate(self) -> BorePose:
+        pose = self.pose()
+        radius = TIE_BORE_RADII[self.request.slot - 1] * SCALE
+        occupied = False
+        for name in TIE_RODS:
+            if name == ROD:
+                continue
+            position = self.arm.data.xpos[self.arm.model.body(name).id]
+            delta = pose.mouth - position
+            depth = delta @ pose.outward
+            offset = np.linalg.norm(delta - depth * pose.outward)
+            if 0.005 < depth < 0.150 and offset < radius:
+                occupied = True
+                break
+        size = BoreSize.SMALL if self.request.slot <= 4 else BoreSize.LARGE
+        return require_open_hole(self.request, HoleObservation(self.request.slot, size, pose, occupied))
+
 
 class WristBore:
-    def __init__(self, arm: MujocoInsertionArm, renderer: mujoco.Renderer, depth: bool, preview: Path | None):
+    def __init__(
+        self, arm: MujocoInsertionArm, request: HoleRequest, renderer: mujoco.Renderer,
+        depth: bool, preview: Path | None,
+    ):
         self.arm = arm
+        self.request = request
         self.renderer = renderer
         self.depth = depth
         self.preview = preview
@@ -202,7 +231,14 @@ class WristBore:
         )
         if self.preview:
             Image.fromarray(rgb).save(self.preview)
-        target, pixel = estimate_bore(frame, nominal_bore(), 4.7 * SCALE)
+        radius = TIE_BORE_RADII[0 if self.request.size == BoreSize.SMALL else -1] * SCALE
+        try:
+            target, pixel = estimate_bore(frame, nominal_bore(self.request.slot), radius)
+        except InsertionFailed as error:
+            raise InsertionFailed(
+                f"wrist RGB could not confirm an open {self.request.size.value} hole "
+                f"at slot {self.request.slot:02d}: {error}"
+            ) from error
         if self.preview:
             image = Image.fromarray(rgb)
             overlay = ImageDraw.Draw(image)
@@ -210,7 +246,9 @@ class WristBore:
             overlay.ellipse((x - 7, y - 7, x + 7, y + 7), outline=(255, 187, 55), width=2)
             overlay.point((x, y), fill=(255, 187, 55))
             image.save(self.preview)
-        return target
+        return require_open_hole(
+            self.request, HoleObservation(self.request.slot, self.request.size, target, occupied=False)
+        )
 
 
 def verify_seated(arm: MujocoInsertionArm, actual: BorePose) -> tuple[float, float]:
@@ -229,6 +267,10 @@ def main():
     parser.add_argument("--pose", choices=("ground-truth", "wrist-rgb"), default="ground-truth")
     parser.add_argument("--depth", action="store_true", help="Let the wrist estimator refine the known plane with depth")
     parser.add_argument("--wrist-image", type=Path, help="Write the raw wrist frame and the selected bore")
+    parser.add_argument(
+        "--case", choices=("open", "fitted", "wrong-size"), default="open",
+        help="Exercise the preflight with a clear bore, a fitted rod, or a size mismatch",
+    )
     args = parser.parse_args()
     if args.pose != "wrist-rgb" and (args.depth or args.wrist_image):
         parser.error("--depth and --wrist-image require --pose wrist-rgb")
@@ -237,16 +279,29 @@ def main():
         stack.callback(env.close)
         env.reset()
         arm = MujocoInsertionArm(env)
-        initial_tip = nominal_bore().mouth + np.array((-0.004, 0.002, 0.040))
+        request = HoleRequest(6, ROD_REQUEST.size) if args.case == "wrong-size" else ROD_REQUEST
+        initial_tip = nominal_bore(request.slot).mouth + np.array((-0.004, 0.002, 0.040))
         arm.preload(initial_tip)
-        oracle = GroundTruthBore(arm)
+        if args.case == "fitted":
+            occupant = arm.model.joint("tie_rod_01_free").qposadr[0]
+            arm.data.qpos[occupant:occupant + 7] = part_pose(seat(ROD_INDEX)[0] + STACK_SHIFT, 0)
+            arm.sim.forward()
+        oracle = GroundTruthBore(arm, request)
         source: PoseSource = oracle
         if args.pose == "wrist-rgb":
             renderer = stack.enter_context(closing(mujoco.Renderer(arm.model, width=480, height=480)))
-            source = WristBore(arm, renderer, args.depth, args.wrist_image)
-        estimate, force = run_insertion(arm, source, InsertSettings(depth=DEPTH))
+            source = WristBore(arm, request, renderer, args.depth, args.wrist_image)
+        try:
+            estimate, force = run_insertion(arm, source, InsertSettings(depth=DEPTH))
+        except InsertionFailed as error:
+            if args.case == "open" or arm.data.time != 0:
+                raise
+            print(f"{args.case}: rejected before motion ({error})")
+            return
+        if args.case != "open":
+            raise RuntimeError(f"{args.case} test should have been rejected before motion")
         arm.release_and_retreat(estimate.outward)
-        actual = oracle.estimate()
+        actual = oracle.pose()
         depth, lateral = verify_seated(arm, actual)
         error = np.linalg.norm(estimate.mouth - actual.mouth)
         print(
