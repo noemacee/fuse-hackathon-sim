@@ -9,7 +9,7 @@ uv sync --locked --group sim
 uv run --locked --group sim python -m yam_starter.console
 ```
 
-Open <http://127.0.0.1:8765>. The console shows both live RGB feeds, the active policy state and recovery branch, and the 19-step sequence. Choose a calibration profile and RGB-only or depth input. **Calibrate** estimates the fixture transform and reports its residual and elapsed time. **Run assembly** starts from a fresh simulation. **Stop after motion** stops at the next published motion boundary. Use the physical station's emergency stop for immediate hardware stops.
+Open <http://127.0.0.1:8765>. The console shows both live RGB feeds, the active policy state and recovery branch, and the 19-step sequence. Choose RGB-only or depth input. **Run assembly** starts a fresh simulation and registers the fixture automatically. **Stop after motion** stops at the next published motion boundary. Use the physical station's emergency stop for immediate hardware stops.
 
 The built-in workcell keeps the original Fuse fixture and practice-piece geometry with a compact one-arm staging layout. Its YAM and 4310 gripper use the [MuJoCo Menagerie model](https://github.com/google-deepmind/mujoco_menagerie/tree/526cc497b73413ecd990200b926be9357c6e6b26/i2rt_yam). The built-in run is a kinematic rehearsal. The arm solves full pose IK, objects follow a simulated rigid attachment during transport, and release leaves the result visible to the RGB or depth verifier. This tests reach, sequencing, cameras, and the advancement gate. Contact, collision clearance, slip, and gripping force need validation in the event environment.
 

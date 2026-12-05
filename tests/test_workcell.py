@@ -115,7 +115,9 @@ def test_dashboard_http_cameras_and_local_actions():
         thread.start()
         url = f"http://127.0.0.1:{server.server_port}"
         try:
-            assert b"Policy state" in urlopen(url + "/", timeout=3).read()
+            dashboard = urlopen(url + "/", timeout=3).read()
+            assert b"Policy graph" in dashboard and b'id="sensor"' in dashboard
+            assert b'id="calibrate"' not in dashboard and b'id="profile"' not in dashboard
             assert urlopen(url + "/frame/top?v=1", timeout=3).read() == b"jpeg"
             assert b'"mode": "sim"' in urlopen(url + "/api/state", timeout=3).read()
             request = Request(url + "/api/action", data=b'{"command":"run"}',
@@ -130,3 +132,25 @@ def test_dashboard_http_cameras_and_local_actions():
         finally:
             server.shutdown()
             thread.join(timeout=3)
+
+
+def test_dashboard_recovery_keeps_source_and_distinguishes_model_call():
+    from yam_starter.console import Session
+
+    station = Station(misses=2)
+    session = Session(model="test-astra")
+    session.publish = lambda _, **kwargs: None
+    snapshots = []
+
+    def on_event(event):
+        session.phase(station, event)
+        snapshots.append(session.snapshot())
+
+    runner = Runner(station, LIMITS, escalation_after=2, on_event=on_event,
+                    advisor=lambda *_: {"action": "stop", "reason": "Part moved"})
+    assert not runner.run([STEP])["passed"]
+    traces = [s for s in snapshots if s["phase"] == "recovery"]
+    assert traces[0]["recovery"]["via"] == "local"
+    assert traces[0]["recovery_from"] == "grasp"
+    assert any(s["recovery"]["status"] == "consulting" and s["recovery"]["attempt"] == 2 for s in traces)
+    assert session.snapshot()["recovery"]["reason"] == "Part moved"

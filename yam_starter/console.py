@@ -33,6 +33,7 @@ class Session:
             "mode": "sim", "profile": "nominal", "sensor": "rgb", "status": "ready",
             "can_run": True, "steps": self.sim_steps(), "completed": 0, "phase": None, "step": None,
             "frame": 0, "calibration": None, "recovery": None, "message": "", "advisor": model,
+            "recovery_from": None, "recovery_step": None,
             "station_kind": "Kinematic rehearsal",
         }
         self.last_frame = 0.
@@ -71,7 +72,7 @@ class Session:
                 if mode not in {"sim", "real"}:
                     raise ValueError("Unknown station.")
                 state.update(mode=mode, calibration=None, completed=0, phase=None, step=None,
-                             recovery=None, frame=0, message="", sensor="rgb")
+                             recovery=None, recovery_from=None, recovery_step=None, frame=0, message="", sensor="rgb")
                 self.frames = {}
             elif command == "setup":
                 profile = payload.get("profile", state["profile"])
@@ -81,11 +82,12 @@ class Session:
                 if state["mode"] == "real" and "profile" in payload:
                     raise ValueError("The hardware calibration comes from its adapter.")
                 state.update(profile=profile, sensor=sensor, calibration=None, completed=0,
-                             phase=None, step=None, recovery=None, message="")
+                             phase=None, step=None, recovery=None, recovery_from=None, recovery_step=None, message="")
             elif command == "run":
                 if not state["can_run"]:
                     raise ValueError("This station is observing only.")
-                state.update(completed=0, phase=None, step=None, recovery=None, message="")
+                state.update(completed=0, phase=None, step=None, recovery=None,
+                             recovery_from=None, recovery_step=None, message="")
                 self.stop.clear()
             elif command == "calibrate":
                 if state["mode"] != "sim":
@@ -123,10 +125,14 @@ class Session:
         if event["state"] == "calibration":
             self.assign(calibration=event["calibration"])
             return
-        if event["state"] == "complete":
-            self.assign(completed=self.snapshot()["completed"] + 1)
-        self.assign(step=event["step"], phase=event["state"], recovery=event.get("recovery"),
-                    message=event.get("failure") or "")
+        with self.lock:
+            if event["state"] == "complete":
+                self.state["completed"] += 1
+            if event["state"] == "recovery":
+                if self.state["phase"] != "recovery":
+                    self.state["recovery_from"] = self.state["phase"]
+                self.state.update(recovery=event["recovery"], recovery_step=event["step"])
+            self.state.update(step=event["step"], phase=event["state"], message=event.get("failure") or "")
         self.publish(station, force=event["state"] in {"verify", "complete", "blocked"})
 
     def sim_job(self, command, settings):

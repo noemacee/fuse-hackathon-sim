@@ -11,16 +11,15 @@
     <div class="workcell">
       <header class="masthead">
         <div class="identity">
-          <div class="fuse-mark" aria-hidden="true"><i></i><i></i><i></i></div>
-          <div>
-            <h1>Fuse Workcell</h1>
-            <p>Single-arm assembly</p>
-          </div>
+          <span class="brand-mark" aria-hidden="true"
+            ><i></i><i></i><i></i></span
+          ><span>Fuse Workcell</span>
         </div>
         <div class="mode" role="group" aria-label="Workcell mode">
           <button type="button" data-mode="sim" aria-pressed="true">
-            Simulation</button
-          ><button type="button" data-mode="real" aria-pressed="false">
+            Simulation
+          </button>
+          <button type="button" data-mode="real" aria-pressed="false">
             Real arm
           </button>
         </div>
@@ -29,126 +28,215 @@
         </div>
       </header>
       <main>
-        <section class="station" aria-label="Workcell cameras and run controls">
-          <div class="section-head">
-            <h2>Camera feeds</h2>
-            <span id="mode-label">MuJoCo / YAM</span>
+        <header class="run-header">
+          <div>
+            <h1>Assembly</h1>
+            <p id="workcell-kind">Single-arm YAM</p>
           </div>
-          <div class="feeds">
-            <figure class="feed main-feed">
-              <figcaption>
-                <b>Top camera</b><span id="top-state">Awaiting feed</span>
-              </figcaption>
-              <div class="image">
-                <img
-                  id="top"
-                  alt="Top-down camera view of the Fuse assembly workcell"
-                />
-                <p class="no-feed">Top camera unavailable</p>
-              </div>
-            </figure>
-            <figure class="feed wrist-feed">
-              <figcaption>
-                <b>Wrist camera</b><span id="wrist-state">Awaiting feed</span>
-              </figcaption>
-              <div class="image">
-                <img
-                  id="wrist"
-                  alt="Wrist camera view of the active part and fixture"
-                />
-                <p class="no-feed">Wrist camera unavailable</p>
-              </div>
-            </figure>
-          </div>
-          <div id="hint" class="hint" role="status"></div>
-          <div class="control-strip">
-            <label
-              >Calibration profile<select id="profile">
-                <option value="nominal">Nominal station</option>
-                <option value="shifted">Shifted station</option>
-              </select></label
-            >
-            <label
-              >Perception<select id="sensor">
-                <option value="rgb">RGB only</option>
-                <option value="depth">RGB + depth</option>
-              </select></label
-            >
-            <button type="button" id="calibrate">Calibrate</button>
-            <button type="button" id="run" class="run">
-              <span aria-hidden="true">▷</span> Run assembly
-            </button>
+          <div class="run-actions">
             <button type="button" id="stop" disabled>Stop after motion</button>
+            <button type="button" id="run" class="primary">
+              Run assembly <span aria-hidden="true">▸</span>
+            </button>
           </div>
-          <div class="section-head measurements">
-            <h2>Calibration</h2>
-            <span id="calibration-status">Awaiting measurement</span>
-          </div>
-          <dl class="metrics">
-            <div>
-              <dt>Fixture shift</dt>
-              <dd id="shift">—</dd>
+        </header>
+        <div id="hint" class="hint" role="status" hidden></div>
+        <div class="workspace">
+          <section class="station" aria-labelledby="cameras-title">
+            <div class="section-head">
+              <h2 id="cameras-title">Camera feeds</h2>
+              <label class="sensor-control">
+                <span>Perception</span>
+                <select id="sensor">
+                  <option value="rgb">RGB only</option>
+                  <option value="depth">RGB + depth</option>
+                </select>
+              </label>
             </div>
-            <div>
-              <dt>Fixture yaw</dt>
-              <dd id="yaw">—</dd>
+            <div class="feeds">
+              <figure>
+                <div class="image">
+                  <img
+                    id="top"
+                    alt="Top-down view of the Fuse assembly workcell"
+                  />
+                  <p class="no-feed">Top camera unavailable</p>
+                </div>
+                <figcaption>
+                  <b>Top camera</b><span id="top-state">Awaiting feed</span>
+                </figcaption>
+              </figure>
+              <figure>
+                <div class="image">
+                  <img
+                    id="wrist"
+                    alt="Wrist camera view of the active part and fixture"
+                  />
+                  <p class="no-feed">Wrist camera unavailable</p>
+                </div>
+                <figcaption>
+                  <b>Wrist camera</b><span id="wrist-state">Awaiting feed</span>
+                </figcaption>
+              </figure>
             </div>
-            <div>
-              <dt>Fit error</dt>
-              <dd id="fit">—</dd>
-            </div>
-            <div>
-              <dt>Calibration time</dt>
-              <dd id="elapsed">—</dd>
-            </div>
-          </dl>
-        </section>
-        <aside aria-label="Policy state">
-          <div class="section-head">
-            <h2>Policy state</h2>
-            <span class="mono" id="run-state">Idle</span>
-          </div>
-          <div class="step-current">
-            <p id="active-step">Ready to run</p>
-            <span id="progress">0 of 19 steps verified</span
-            ><progress id="bar" max="19" value="0"></progress>
-          </div>
-          <ol class="graph" id="graph">
-            <li data-phase="locate">
-              <b>Locate</b><span>Find the requested part</span>
-            </li>
-            <li data-phase="grasp">
-              <b>Grasp</b><span>Confirm retention</span>
-            </li>
-            <li data-phase="align">
-              <b>Align</b><span>Approach the fixture</span>
-            </li>
-            <li data-phase="mate">
-              <b>Mate</b><span>Execute the placement</span>
-            </li>
-            <li data-phase="release">
-              <b>Release</b><span>Retract the gripper</span>
-            </li>
-            <li data-phase="verify">
-              <b>Verify</b><span>Check the seated part</span>
-            </li>
-            <li data-phase="recovery" class="recovery">
-              <b>Recovery</b
-              ><span id="recovery-label"
-                >Consult Astra after repeated failures</span
-              >
-            </li>
-          </ol>
-          <section aria-label="Assembly sequence" class="ledger">
-            <div class="section-head"><h2>Assembly sequence</h2></div>
-            <ol id="ledger"></ol>
           </section>
-        </aside>
+          <section class="policy" aria-labelledby="policy-title">
+            <div class="section-head">
+              <h2 id="policy-title">Policy graph</h2>
+              <span class="run-status" id="run-state">Idle</span>
+            </div>
+            <div class="step-current">
+              <div>
+                <strong id="active-step">Ready to run</strong
+                ><span id="progress">0 of 19 steps verified</span>
+              </div>
+              <progress
+                id="bar"
+                max="19"
+                value="0"
+                aria-label="Assembly progress"
+              ></progress>
+            </div>
+            <div
+              id="graph"
+              class="graph"
+              aria-label="Workflow and recovery paths"
+            >
+              <svg
+                class="wires"
+                viewBox="0 0 500 380"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <defs>
+                  <marker
+                    id="arrow"
+                    markerWidth="7"
+                    markerHeight="7"
+                    refX="6"
+                    refY="3.5"
+                    orient="auto"
+                  >
+                    <path
+                      d="M0 0 7 3.5 0 7"
+                      fill="none"
+                      stroke="context-stroke"
+                      stroke-width="1.2"
+                    />
+                  </marker>
+                </defs>
+                <path
+                  data-wire="normal"
+                  d="M118 60 V78 M118 120 V138 M118 180 V198 M118 240 V258 M118 300 V318"
+                />
+                <path
+                  id="failure-wire"
+                  data-wire="failure"
+                  d="M200 339 C247 339 239 119 278 119"
+                />
+                <path
+                  data-wire="escalate"
+                  d="M369 140 V184"
+                  marker-end="url(#arrow)"
+                />
+                <path
+                  data-wire="model"
+                  d="M369 226 V270"
+                  marker-end="url(#arrow)"
+                />
+                <path
+                  data-wire="local"
+                  d="M459 119 H474 Q484 119 484 130 V277 Q484 291 460 291"
+                  marker-end="url(#arrow)"
+                />
+                <path
+                  id="retry-wire"
+                  data-wire="retry"
+                  d="M369 312 V363 Q369 370 356 370 H24 Q14 370 14 359 V349 Q14 339 36 339"
+                  marker-end="url(#arrow)"
+                />
+              </svg>
+              <div
+                class="node normal-node"
+                data-phase="locate"
+                style="--row: 0"
+              >
+                <span class="node-icon" aria-hidden="true">⌖</span><b>Locate</b>
+              </div>
+              <div class="node normal-node" data-phase="grasp" style="--row: 1">
+                <span class="node-icon" aria-hidden="true">◇</span><b>Grasp</b>
+              </div>
+              <div class="node normal-node" data-phase="align" style="--row: 2">
+                <span class="node-icon" aria-hidden="true">⊕</span><b>Align</b>
+              </div>
+              <div class="node normal-node" data-phase="mate" style="--row: 3">
+                <span class="node-icon" aria-hidden="true">⇣</span><b>Mate</b>
+              </div>
+              <div
+                class="node normal-node"
+                data-phase="release"
+                style="--row: 4"
+              >
+                <span class="node-icon" aria-hidden="true">↗</span
+                ><b>Release</b>
+              </div>
+              <div
+                class="node normal-node"
+                data-phase="verify"
+                style="--row: 5"
+              >
+                <span class="node-icon" aria-hidden="true">✓</span><b>Verify</b>
+              </div>
+              <div
+                class="node branch-node"
+                data-phase="recovery"
+                style="--center: 119"
+              >
+                <span class="node-icon" aria-hidden="true">↺</span>
+                <div>
+                  <b>Recovery</b><small id="recovery-label">On failure</small>
+                </div>
+              </div>
+              <div
+                class="node branch-node"
+                data-phase="model"
+                style="--center: 205"
+              >
+                <span class="node-icon" aria-hidden="true">✧</span>
+                <div>
+                  <b>AI model</b><small id="model-node-label">Off</small>
+                </div>
+              </div>
+              <div
+                class="node branch-node"
+                data-phase="decision"
+                style="--center: 291"
+              >
+                <span class="node-icon" aria-hidden="true">⑂</span>
+                <div>
+                  <b id="decision-label">Retry or stop</b
+                  ><small id="decision-detail">Recovery decision</small>
+                </div>
+              </div>
+              <span class="edge-label" id="escalation-label"
+                >Repeated failure</span
+              >
+            </div>
+            <div
+              id="recovery-detail"
+              class="recovery-detail"
+              hidden
+              aria-live="polite"
+            ></div>
+            <section class="ledger" aria-label="Assembly sequence">
+              <details open>
+                <summary>Assembly sequence</summary>
+                <ol id="ledger"></ol>
+              </details>
+            </section>
+          </section>
+        </div>
       </main>
-      <footer>
-        <span id="workcell-kind">Simulation ready</span
-        ><span id="model-state">Recovery model off</span>
-      </footer>
     </div>
   </body>
 </html>

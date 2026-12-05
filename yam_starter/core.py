@@ -270,10 +270,13 @@ class Runner:
     def recovery(self, report, cause, actions, frames):
         counts = report.setdefault("failure_counts", {})
         count = counts[cause] = counts.get(cause, 0) + 1
-        self.emit(report, "recovery")
         menu = tuple(actions)
+        use_model = self.advisor is not None and count >= self.escalation_after
+        trace = {"cause": cause, "attempt": count, "via": "model" if use_model else "local"}
+        report["recovery"] = {**trace, "status": "consulting" if use_model else "evaluating"}
+        self.emit(report, "recovery")
         decision = {"action": menu[1], "reason": "configured recovery"} if len(menu) > 1 else {"action": "stop"}
-        if self.advisor is not None and count >= self.escalation_after:
+        if use_model:
             try:
                 decision = self.advisor({
                     "step": report["step"], "failure": cause, "failure_count": count, "views": ["top", "wrist"],
@@ -283,7 +286,8 @@ class Runner:
                 decision = {"action": "stop", "reason": f"advisor error: {type(exc).__name__}"}
         if not isinstance(decision, dict) or decision.get("action") not in menu:
             decision = {"action": "stop", "reason": "unavailable action"}
-        report["recovery"] = {"action": decision["action"], "reason": str(decision.get("reason", ""))[:400]}
+        report["recovery"] = {**trace, "status": "decided", "action": decision["action"],
+                              "reason": str(decision.get("reason", ""))[:400]}
         self.emit(report, "recovery")
         return decision["action"]
 

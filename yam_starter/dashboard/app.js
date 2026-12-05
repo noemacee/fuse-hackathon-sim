@@ -9,7 +9,7 @@ const names = {
   stopped: "Stopped",
   "observe-only": "Observe only",
   disconnected: "Disconnected",
-  calibrating: "Calibrating",
+  calibrating: "Preparing",
 };
 let lastFrame = null,
   updateError = "",
@@ -39,14 +39,10 @@ buttons.forEach((button) =>
     action("mode", { mode: button.dataset.mode }),
   ),
 );
-get("profile").addEventListener("change", (event) =>
-  action("setup", { profile: event.target.value }),
-);
 get("sensor").addEventListener("change", (event) =>
   action("setup", { sensor: event.target.value }),
 );
 get("run").addEventListener("click", () => action("run"));
-get("calibrate").addEventListener("click", () => action("calibrate"));
 get("stop").addEventListener("click", () => action("stop"));
 
 function view(state) {
@@ -58,16 +54,11 @@ function view(state) {
       String(button.dataset.mode === state.mode),
     ),
   );
-  get("mode-label").textContent =
-    state.mode === "sim" ? "MuJoCo / YAM" : "Physical YAM";
   const busy = ["running", "calibrating", "loading"].includes(state.status);
   buttons.forEach((button) => (button.disabled = busy));
-  get("profile").value = state.profile;
   get("sensor").value = state.sensor;
-  get("profile").disabled = busy || state.mode === "real";
   get("sensor").disabled = busy;
   get("run").disabled = busy || !state.can_run;
-  get("calibrate").disabled = busy || state.mode === "real";
   get("stop").disabled = state.status !== "running";
   get("run-state").textContent = names[state.status] || state.status;
   get("active-step").textContent = state.step || "Ready to run";
@@ -76,17 +67,8 @@ function view(state) {
   get("progress").textContent =
     `${state.completed} of ${state.steps.length || 19} steps verified`;
   get("hint").textContent = updateError || state.message || "";
-  get("model-state").textContent = state.advisor
-    ? `${state.advisor} after 2 failures`
-    : "Recovery model off";
   get("workcell-kind").textContent = state.station_kind;
-  get("recovery-label").textContent = state.recovery
-    ? state.recovery.action.replaceAll("_", " ")
-    : state.advisor
-      ? "Consult after repeated failures"
-      : "Bounded local retry";
-  for (const li of get("graph").children)
-    li.classList.toggle("active", li.dataset.phase === state.phase);
+  renderGraph(state);
   const key = state.steps.join("|") + ";" + state.completed + ";" + state.step;
   if (key !== get("ledger").dataset.key) {
     const rows = state.steps.map((name, i) => {
@@ -112,16 +94,6 @@ function view(state) {
       .querySelector(".current")
       ?.scrollIntoView({ block: "nearest" });
   }
-  const c = state.calibration;
-  get("calibration-status").textContent = c
-    ? "Fixture registered"
-    : "Awaiting measurement";
-  get("shift").textContent = c
-    ? c.xy_mm.map((value) => value.toFixed(1)).join(", ") + " mm"
-    : "—";
-  get("yaw").textContent = c ? c.yaw_deg.toFixed(2) + "°" : "—";
-  get("fit").textContent = c ? c.rms_mm.toFixed(2) + " mm" : "—";
-  get("elapsed").textContent = c ? (c.seconds * 1000).toFixed(0) + " ms" : "—";
   if (lastFrame !== state.frame) {
     for (const role of ["top", "wrist"]) {
       const image = get(role);
@@ -136,6 +108,105 @@ function view(state) {
     lastFrame = state.frame;
   }
 }
+const stages = ["locate", "grasp", "align", "mate", "release", "verify"];
+const actions = {
+  retry_grasp: "Retry grasp",
+  withdraw_and_retry: "Withdraw and retry",
+  rescan: "Rescan",
+  stop: "Stop",
+};
+const failureLabels = {
+  empty_grasp: "Empty grasp",
+  placement_unverified: "Placement unverified",
+  seat_not_verified: "Seating unverified",
+  insertion_blocked: "Insertion blocked",
+};
+
+function renderGraph(state) {
+  const trace = state.recovery;
+  const currentTrace = !!trace && state.step === state.recovery_step;
+  const source = stages.includes(state.recovery_from)
+    ? state.recovery_from
+    : "verify";
+  const sourceY = 39 + 60 * stages.indexOf(source);
+  const phase = state.phase;
+  const deciding = phase === "recovery";
+  const consulting = deciding && trace?.status === "consulting";
+  const active = consulting ? "model" : phase;
+  const viaModel = trace?.via === "model";
+  const action = trace?.action;
+  for (const node of get("graph").querySelectorAll(".node")) {
+    const id = node.dataset.phase;
+    const index = stages.indexOf(id);
+    node.classList.toggle(
+      "active",
+      id === active || (id === "decision" && deciding && !!action),
+    );
+    node.classList.toggle(
+      "done",
+      index !== -1 &&
+        (phase === "complete" ||
+          index < stages.indexOf(deciding ? source : phase)),
+    );
+    node.classList.toggle("offline", id === "model" && !state.advisor);
+    node.classList.toggle(
+      "traced",
+      currentTrace &&
+        ((id === "model" && viaModel) ||
+          id === "recovery" ||
+          (id === "decision" && !!action)),
+    );
+    if (id === active) node.setAttribute("aria-current", "step");
+    else node.removeAttribute("aria-current");
+  }
+  get("failure-wire").setAttribute(
+    "d",
+    `M200 ${sourceY} C248 ${sourceY} 237 119 278 119`,
+  );
+  get("retry-wire").setAttribute(
+    "d",
+    `M369 312 V362 Q369 370 356 370 H24 Q14 370 14 359 V${sourceY + 10} Q14 ${sourceY} 36 ${sourceY}`,
+  );
+  for (const [wire, isActive] of Object.entries({
+    failure: !!trace,
+    escalate: viaModel,
+    model: viaModel && !!action,
+    local: !!action && !viaModel,
+    retry: !!action && action !== "stop",
+  })) {
+    get("graph")
+      .querySelector(`[data-wire="${wire}"]`)
+      .classList.toggle("active", currentTrace && isActive);
+  }
+  get("recovery-label").textContent = trace
+    ? (failureLabels[trace.cause] || "Failure") +
+      (trace.attempt > 1 ? ` · ${trace.attempt}` : "")
+    : "On failure";
+  get("model-node-label").textContent = consulting
+    ? "Consulting…"
+    : state.advisor || "Off";
+  get("model-node-label").title = state.advisor || "";
+  get("decision-label").textContent = actions[action] || "Retry or stop";
+  get("decision-detail").textContent = action
+    ? viaModel
+      ? "AI decision"
+      : "Local recovery"
+    : "Recovery decision";
+  get("recovery-detail").hidden = !trace;
+  get("recovery-detail").textContent = trace
+    ? [
+        currentTrace
+          ? state.recovery_step
+          : `Last recovery: ${state.recovery_step}`,
+        consulting
+          ? `Waiting for ${state.advisor || "the model"}`
+          : trace.reason,
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : "";
+}
+
 async function tick() {
   const current = ++readVersion;
   try {
