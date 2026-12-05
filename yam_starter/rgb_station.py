@@ -1,0 +1,84 @@
+"""Calibrated top and wrist RGB for a real driver or event simulator."""
+
+from dataclasses import dataclass
+from typing import Callable
+
+import cv2
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+from .core import Failed, Frame
+
+
+@dataclass(frozen=True)
+class Camera:
+    read_rgb: Callable[[], np.ndarray]
+    intrinsics: np.ndarray
+    mount_from_camera: np.ndarray
+    distortion: np.ndarray | None = None
+
+    def capture(self, world_from_mount):
+        rgb = self.read_rgb()
+        if not isinstance(rgb, np.ndarray) or rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.dtype != np.uint8:
+            raise Failed("rgb_frame_unavailable")
+        if self.distortion is not None:
+            rgb = cv2.undistort(rgb, self.intrinsics, self.distortion)
+        return Frame(rgb.copy(), self.intrinsics, world_from_mount @ self.mount_from_camera)
+
+
+def open_cv_reader(device):
+    capture = cv2.VideoCapture(device)
+    if not capture.isOpened():
+        capture.release()
+        raise Failed(f"camera_unavailable: {device}")
+
+    def read_rgb():
+        ok, bgr = capture.read()
+        if not ok:
+            raise Failed(f"frame_unavailable: {device}")
+        return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+    return read_rgb, capture.release
+
+
+def mujoco_frame(model, data, renderer, camera_name):
+    renderer.update_scene(data, camera=camera_name)
+    rgb = renderer.render().copy()
+    h, w = rgb.shape[:2]
+    cam = model.camera(camera_name).id
+    focal = h / (2 * np.tan(np.deg2rad(model.cam_fovy[cam]) / 2))
+    intrinsics = np.array([[focal, 0, (w - 1) / 2], [0, focal, (h - 1) / 2], [0, 0, 1]])
+    transform = np.eye(4)
+    transform[:3, :3] = data.cam_xmat[cam].reshape(3, 3) @ np.diag([1., -1., -1.])
+    transform[:3, 3] = data.cam_xpos[cam]
+    return Frame(rgb, intrinsics, transform)
+
+
+class RgbStation:
+    def __init__(self, driver, *, top: Camera, wrist: Camera):
+        self.top = top
+        self.wrist = wrist
+        self.read_pose = driver.read_pose
+        self.move_pose = driver.move_pose
+        self.set_gripper = driver.set_gripper
+        self.stop = driver.stop
+        for capability in ("jaw_width_m", "contact_step", "withdraw_pose"):
+            method = getattr(driver, capability, None)
+            if callable(method):
+                setattr(self, capability, method)
+
+    def capture(self, role):
+        if role == "top":
+            return self.top.capture(np.eye(4))
+        if role != "wrist":
+            raise ValueError(f"unknown camera role: {role}")
+        before = self.read_pose()
+        world_from_tcp = np.eye(4)
+        world_from_tcp[:3, :3] = Rotation.from_quat(before.wxyz, scalar_first=True).as_matrix()
+        world_from_tcp[:3, 3] = before.xyz
+        frame = self.wrist.capture(world_from_tcp)
+        after = self.read_pose()
+        if (np.linalg.norm(np.asarray(before.xyz) - after.xyz) > .001
+                or abs(np.dot(before.wxyz, after.wxyz)) < np.cos(np.deg2rad(.25))):
+            raise Failed("arm_moved_during_wrist_capture")
+        return frame

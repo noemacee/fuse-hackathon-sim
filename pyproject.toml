@@ -1,0 +1,14 @@
+[project]
+name = "yam-starter"
+version = "0.1.0"
+description = "Single-arm YAM code-as-policy starter with top and wrist RGB"
+requires-python = ">=3.11,<3.14"
+dependencies = ["numpy>=1.26", "opencv-python>=4.9", "scipy>=1.14"]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-cov>=6"]
+sim = ["mujoco>=3.3.3,<4"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
