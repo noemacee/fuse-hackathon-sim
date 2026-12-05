@@ -14,6 +14,7 @@ import cv2
 
 from .__main__ import load_factory
 from .core import Runner
+from .contact_trial import open_contact_trial, run_contact_trial
 from .fuse_workcell import PROFILE_NAMES, as_calibration, open_workcell, recipe, run_fuse
 from .recovery_agent import codex_advisor
 
@@ -23,10 +24,11 @@ SIM_VIEW_HZ = 16
 
 class Session:
     def __init__(self, real=None, *, sim=None, allow_hardware=False, model=None, gripper_open_m=.06,
-                 gripper_closed_m=0.):
+                 gripper_closed_m=0., contact_jams=1):
         self.real, self.sim, self.allow_hardware = real, sim, allow_hardware
         self.gripper_open_m, self.gripper_closed_m = gripper_open_m, gripper_closed_m
         self.advisor = codex_advisor(model) if model else None
+        self.contact_jams = contact_jams
         self.lock, self.stop = Lock(), Event()
         self.camera_changed = Condition(self.lock)
         self.jobs = Queue()
@@ -37,7 +39,8 @@ class Session:
             "can_run": True, "steps": self.sim_steps(), "completed": 0, "phase": None, "step": None,
             "frame": 0, "calibration": None, "recovery": None, "message": "", "advisor": model,
             "recovery_from": None, "recovery_step": None,
-            "station_kind": "Kinematic rehearsal",
+            "station_kind": "Kinematic rehearsal", "scenario": "assembly", "last_contact": None,
+            "supports_contact": sim is None,
         }
         self.last_frame = 0.
 
@@ -77,24 +80,27 @@ class Session:
                 if mode not in {"sim", "real"}:
                     raise ValueError("Unknown station.")
                 state.update(mode=mode, calibration=None, completed=0, phase=None, step=None,
-                             recovery=None, recovery_from=None, recovery_step=None, frame=0, message="", sensor="rgb")
+                             recovery=None, recovery_from=None, recovery_step=None, frame=0, message="", sensor="rgb", last_contact=None)
                 self.frames = {}
                 self.frame_index += 1
                 self.camera_changed.notify_all()
             elif command == "setup":
                 profile = payload.get("profile", state["profile"])
                 sensor = payload.get("sensor", state["sensor"])
-                if profile not in PROFILE_NAMES or sensor not in {"rgb", "depth"}:
+                scenario = payload.get("scenario", state["scenario"])
+                if profile not in PROFILE_NAMES or sensor not in {"rgb", "depth"} or scenario not in {"assembly", "contact"}:
                     raise ValueError("Unknown calibration profile or perception mode.")
                 if state["mode"] == "real" and "profile" in payload:
                     raise ValueError("The hardware calibration comes from its adapter.")
-                state.update(profile=profile, sensor=sensor, calibration=None, completed=0,
-                             phase=None, step=None, recovery=None, recovery_from=None, recovery_step=None, message="")
+                if "scenario" in payload and (state["mode"] != "sim" or not state["supports_contact"]):
+                    raise ValueError("The contact trial uses the built-in simulator.")
+                state.update(profile=profile, sensor=sensor, scenario=scenario, calibration=None, completed=0,
+                             phase=None, step=None, recovery=None, recovery_from=None, recovery_step=None, message="", last_contact=None)
             elif command == "run":
                 if not state["can_run"]:
                     raise ValueError("This station is observing only.")
                 state.update(completed=0, phase=None, step=None, recovery=None,
-                             recovery_from=None, recovery_step=None, message="")
+                             recovery_from=None, recovery_step=None, message="", last_contact=None)
                 self.stop.clear()
             elif command == "calibrate":
                 if state["mode"] != "sim":
@@ -131,6 +137,10 @@ class Session:
 
     def phase(self, station, event):
         self.check_stop()
+        if event["state"] == "contact":
+            self.assign(last_contact=event["contact"])
+            self.publish(station, force=True)
+            return
         if event["state"] == "calibration":
             self.assign(calibration=event["calibration"])
             return
@@ -154,12 +164,15 @@ class Session:
             next_frame = monotonic() + 1 / SIM_VIEW_HZ
             self.publish(station, force=True)
 
-        with open_workcell(settings["profile"], depth=settings["sensor"] == "depth", on_pose=on_pose) as station:
-            self.assign(can_run=True, steps=self.sim_steps(), station_kind="Kinematic rehearsal")
+        contact = settings["scenario"] == "contact"
+        opener = open_contact_trial if contact else open_workcell
+        with opener(settings["profile"], depth=settings["sensor"] == "depth", on_pose=on_pose) as station:
+            self.assign(can_run=True, steps=["Tie Rod 01"] if contact else self.sim_steps(),
+                        station_kind="Actuator-driven contact trial" if contact else "Kinematic rehearsal")
             if command == "run":
-                report = run_fuse(station, mode=settings["sensor"], advisor=self.advisor,
-                                  on_event=partial(self.phase, station))
-                self.assign(calibration=report["calibration"], status="complete" if report["passed"] else "blocked")
+                run = partial(run_contact_trial, jams=self.contact_jams) if contact else run_fuse
+                report = run(station, mode=settings["sensor"], advisor=self.advisor, on_event=partial(self.phase, station))
+                self.assign(status="complete" if report["passed"] else "blocked")
             elif command == "calibrate":
                 fit, seconds = station.calibrate()
                 self.assign(calibration=as_calibration(fit, seconds), status="ready")
@@ -321,6 +334,7 @@ def main(argv=None):
     parser.add_argument("--allow-hardware-motion", action="store_true")
     parser.add_argument("--gripper-open-mm", type=float, default=60.)
     parser.add_argument("--gripper-closed-mm", type=float, default=0.)
+    parser.add_argument("--contact-jams", type=int, choices=(0, 1, 2), default=1)
     parser.add_argument("--recovery-model", help="Codex model id, for example gpt-6.2-astra")
     args = parser.parse_args(argv)
     if args.allow_hardware_motion and not args.real:
@@ -328,7 +342,8 @@ def main(argv=None):
     session = Session(load_factory(args.real) if args.real else None,
                       sim=load_factory(args.sim) if args.sim else None,
                       allow_hardware=args.allow_hardware_motion, model=args.recovery_model,
-                      gripper_open_m=args.gripper_open_mm / 1000, gripper_closed_m=args.gripper_closed_mm / 1000)
+                      gripper_open_m=args.gripper_open_mm / 1000, gripper_closed_m=args.gripper_closed_mm / 1000,
+                      contact_jams=args.contact_jams)
     with ThreadingHTTPServer(("127.0.0.1", args.port), partial(Handler, session)) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         print(f"Fuse Workcell at http://127.0.0.1:{server.server_port}", flush=True)

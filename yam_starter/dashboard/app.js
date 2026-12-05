@@ -41,6 +41,9 @@ buttons.forEach((button) =>
 get("sensor").addEventListener("change", (event) =>
   action("setup", { sensor: event.target.value }),
 );
+get("scenario").addEventListener("change", (event) =>
+  action("setup", { scenario: event.target.value }),
+);
 get("run").addEventListener("click", () => action("run"));
 get("stop").addEventListener("click", () => action("stop"));
 
@@ -56,6 +59,18 @@ function view(state) {
   const busy = ["running", "calibrating", "loading"].includes(state.status);
   buttons.forEach((button) => (button.disabled = busy));
   get("sensor").value = state.sensor;
+  get("scenario").value = state.scenario || "assembly";
+  get("scenario").hidden = state.mode === "real" || !state.supports_contact;
+  get("scenario").disabled = busy;
+  get("run").firstChild.textContent =
+    state.scenario === "contact" && state.mode === "sim"
+      ? "Run contact trial "
+      : "Run assembly ";
+  const contact = state.last_contact;
+  get("contact-detail").hidden = !contact;
+  get("contact-detail").textContent = contact
+    ? `Contact · ${contact.contact_body.replaceAll("_", " ")} · ${contact.peak_normal_n.toFixed(2)} N`
+    : "";
   get("sensor").disabled = busy;
   get("run").disabled = busy || !state.can_run;
   get("stop").disabled = state.status !== "running";

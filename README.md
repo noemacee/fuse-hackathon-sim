@@ -21,6 +21,17 @@ uv run --locked --group sim python -m yam_starter --backend fuse --profile shift
 
 The shifted profile moves the fixture by 13 mm and −11 mm, rotates it 4.5°, and changes the camera setup. The timed measurement fits the fixture from rendered fiducials using the camera calibration supplied by the station. The elapsed time excludes camera intrinsics and hand–eye calibration. Each sim profile can be changed in `yam_starter/fuse_workcell.py`. The geometry exporter is `tools/export_fuse_layout.py` and uses the original Fuse repo on its Python path.
 
+## Exercise physical contact and recovery
+
+In the dashboard, choose **Contact recovery** and **Run contact trial**. This starts at step 6 with a rigidly fixtured stack and a prepared, welded grasp of the first tie rod. MuJoCo integrates the YAM joint actuators and rod contact during the push. An 8 mm command offset makes the rod hit the upper-insulator rim. The controller stops the push at the measured contact threshold, retracts while holding the rod, uses fresh RGB to confirm the open bore, and tries again. Seating is verified from fresh images after release. Arm and camera contact still abort the trial.
+
+```sh
+uv run --locked --group sim python -m yam_starter --backend fuse-contact --contact-jams 2 --output outputs/fuse-contact.json
+uv run --locked --group sim python -m yam_starter.console --contact-jams 2 --recovery-model gpt-6-astra
+```
+
+`--contact-jams` controls the number of deliberately offset commands, from zero to two. Two measured failures at the same step make the recovery model eligible. The contact report includes the measured peak normal force, clearance and RGB checks, and final seating verdict. This trial exercises insertion contact and recovery with a prepared grasp. The full assembly scene uses the separately guarded kinematic rehearsal.
+
 For the event, connect the real and MuJoCo station factories to the same policy runner and console.
 
 ```sh

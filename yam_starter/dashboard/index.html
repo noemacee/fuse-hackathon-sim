@@ -34,6 +34,10 @@
             <p id="workcell-kind">Single-arm YAM</p>
           </div>
           <div class="run-actions">
+            <select id="scenario" aria-label="Simulation scenario">
+              <option value="assembly">Assembly</option>
+              <option value="contact">Contact recovery</option>
+            </select>
             <button type="button" id="stop" disabled>Stop after motion</button>
             <button type="button" id="run" class="primary">
               Run assembly <span aria-hidden="true">▸</span>
@@ -222,6 +226,12 @@
                 >Repeated failure</span
               >
             </div>
+            <div
+              id="contact-detail"
+              class="recovery-detail"
+              hidden
+              aria-live="polite"
+            ></div>
             <div
               id="recovery-detail"
               class="recovery-detail"

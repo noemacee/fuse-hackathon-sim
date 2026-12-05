@@ -152,6 +152,8 @@ button:hover:not(:disabled) {
   display: flex;
   gap: 8px;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
 }
 .primary,
 .primary:hover:not(:disabled) {

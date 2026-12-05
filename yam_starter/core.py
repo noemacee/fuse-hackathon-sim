@@ -278,10 +278,13 @@ class Runner:
         decision = {"action": menu[1], "reason": "configured recovery"} if len(menu) > 1 else {"action": "stop"}
         if use_model:
             try:
-                decision = self.advisor({
+                evidence = {
                     "step": report["step"], "failure": cause, "failure_count": count, "views": ["top", "wrist"],
                     "allowed_actions": list(menu),
-                }, frames)
+                }
+                if "contact" in report:
+                    evidence["contact"] = report["contact"]
+                decision = self.advisor(evidence, frames)
             except Exception as exc:
                 decision = {"action": "stop", "reason": f"advisor error: {type(exc).__name__}"}
         if not isinstance(decision, dict) or decision.get("action") not in menu:

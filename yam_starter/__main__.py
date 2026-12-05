@@ -15,12 +15,13 @@ def load_factory(spec):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run a shared RGB-verified manipulation recipe.")
-    parser.add_argument("--backend", default="demo", help="demo, fuse, or a context-manager factory as module:factory")
+    parser.add_argument("--backend", default="demo", help="demo, fuse, fuse-contact, or a module:factory")
     parser.add_argument("--execute", action="store_true", help="Allow motion with an explicit external backend")
     parser.add_argument("--observe-only", action="store_true", help="Inspect top and wrist RGB without motion")
     parser.add_argument("--gripper-open-mm", type=float, default=60.)
     parser.add_argument("--gripper-closed-mm", type=float, default=0.)
     parser.add_argument("--profile", choices=("nominal", "shifted"), default="nominal")
+    parser.add_argument("--contact-jams", type=int, choices=(0, 1, 2), default=1)
     parser.add_argument("--sensor", choices=("rgb", "depth"), default="rgb")
     parser.add_argument("--through", type=int, choices=range(1, 20), default=19)
     parser.add_argument("--recovery-model", help="Send recovery images to this Codex CLI vision model")
@@ -31,6 +32,16 @@ def main(argv=None):
     if args.recovery_model:
         from .recovery_agent import codex_advisor
         advisor = codex_advisor(args.recovery_model)
+    if args.backend == "fuse-contact":
+        from .contact_trial import open_contact_trial, run_contact_trial
+        from .fuse_workcell import as_calibration
+        with open_contact_trial(args.profile, depth=args.sensor == "depth") as station:
+            if args.observe_only:
+                fit, seconds = station.calibrate()
+                report = {"mode": "observe_only", "calibration": as_calibration(fit, seconds)}
+            else:
+                report = run_contact_trial(station, jams=args.contact_jams, advisor=advisor, mode=args.sensor)
+        return write_report(report, args.output)
     if args.backend == "fuse":
         from .fuse_workcell import as_calibration, open_workcell, run_fuse
         with open_workcell(args.profile, depth=args.sensor == "depth") as station:
