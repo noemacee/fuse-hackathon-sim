@@ -1,0 +1,10 @@
+/.venv*/
+__pycache__/
+*.py[cod]
+.DS_Store
+/outputs/
+
+# Earlier practice renders kept locally.
+/fuse_assembly_demo.mp4
+/fuse_setup_pins.png
+/fuse_stack_alignment.png

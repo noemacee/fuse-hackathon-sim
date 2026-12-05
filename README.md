@@ -1,0 +1,52 @@
+# Fuse assembly practice in MuJoCo
+
+This workcell follows the [public Fuse Robotics Hackathon walkthrough](https://hackathon.f.energy/#assembly). It has 19 movable parts, a fixture, two Franka Panda stand-ins, and three RGB views. The upper ring's integral lip passes through the middle plate into the lower ring's socket. One flat on the mating profile registers the tie-rod hole pattern. The geometry and robot selection are practice assumptions from the public illustration.
+
+[Watch the full 19-step replay](fuse_male_female_trajectory.mp4)
+
+![The lower socket, upper lip, and seated stack](fuse_male_female_alignment.png)
+
+![Overview, left wrist, and right wrist RGB observations](fuse_scene_preview.png)
+
+## Setup
+
+Install [uv](https://docs.astral.sh/uv/getting-started/installation/) and use Python 3.11 or 3.12. The lockfile pins both the simulator and its dependencies. The placement checks run without a renderer.
+
+```bash
+uv sync --locked --python 3.12
+uv run python verify_insertions.py
+```
+
+The validation seats the mock stack from a small lateral and rotational offset, then checks all 14 insertion paths against MuJoCo collision geometry. It also checks that offset paths contact their receivers.
+
+## Render the replay and camera views
+
+Run these commands on a headless Linux host with an NVIDIA driver and EGL available.
+
+```bash
+mkdir -p outputs
+MUJOCO_GL=egl uv run python fuse_demo.py --video outputs/assembly.mp4
+MUJOCO_GL=egl uv run python fuse_scene.py --preview outputs/cameras.png
+```
+
+The trajectory uses privileged simulator state, scripted grasps, and the simplified arms shown in the walkthrough. The interactive workcell uses the Panda arms.
+
+## Use the RGB workcell
+
+```python
+import numpy as np
+
+from fuse_scene import make_env
+from rgb_practice import rgb_views
+
+env = make_env()
+try:
+    views = rgb_views(env.reset())
+    action_low, _ = env.action_spec
+    observation, reward, done, info = env.step(np.zeros_like(action_low))
+    views = rgb_views(observation)
+finally:
+    env.close()
+```
+
+`rgb_views` returns the fixed overview, left wrist, and right wrist as named `512 × 512 × 3` RGB arrays. The workcell supplies a scene and an action interface. Competition scoring and the event's hardware interface are still unverified.
