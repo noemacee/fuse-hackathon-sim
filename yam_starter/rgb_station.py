@@ -16,14 +16,24 @@ class Camera:
     intrinsics: np.ndarray
     mount_from_camera: np.ndarray
     distortion: np.ndarray | None = None
+    read_depth_m: Callable[[], np.ndarray] | None = None
 
     def capture(self, world_from_mount):
         rgb = self.read_rgb()
         if not isinstance(rgb, np.ndarray) or rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.dtype != np.uint8:
             raise Failed("rgb_frame_unavailable")
+        depth = self.read_depth_m() if self.read_depth_m is not None else None
+        if depth is not None and np.shape(depth) != rgb.shape[:2]:
+            raise Failed("depth_not_registered_to_rgb")
         if self.distortion is not None:
             rgb = cv2.undistort(rgb, self.intrinsics, self.distortion)
-        return Frame(rgb.copy(), self.intrinsics, world_from_mount @ self.mount_from_camera)
+            if depth is not None:
+                h, w = depth.shape
+                mx, my = cv2.initUndistortRectifyMap(self.intrinsics, self.distortion, None, self.intrinsics,
+                                                     (w, h), cv2.CV_32FC1)
+                depth = cv2.remap(depth, mx, my, cv2.INTER_NEAREST)
+        return Frame(rgb.copy(), self.intrinsics, world_from_mount @ self.mount_from_camera,
+                     None if depth is None else depth.copy())
 
 
 def open_cv_reader(device):
@@ -41,7 +51,7 @@ def open_cv_reader(device):
     return read_rgb, capture.release
 
 
-def mujoco_frame(model, data, renderer, camera_name):
+def mujoco_frame(model, data, renderer, camera_name, *, depth=False):
     renderer.update_scene(data, camera=camera_name)
     rgb = renderer.render().copy()
     h, w = rgb.shape[:2]
@@ -51,7 +61,14 @@ def mujoco_frame(model, data, renderer, camera_name):
     transform = np.eye(4)
     transform[:3, :3] = data.cam_xmat[cam].reshape(3, 3) @ np.diag([1., -1., -1.])
     transform[:3, 3] = data.cam_xpos[cam]
-    return Frame(rgb, intrinsics, transform)
+    depth_m = None
+    if depth:
+        renderer.enable_depth_rendering()
+        try:
+            depth_m = renderer.render().copy()
+        finally:
+            renderer.disable_depth_rendering()
+    return Frame(rgb, intrinsics, transform, depth_m)
 
 
 class RgbStation:

@@ -24,6 +24,7 @@ class Frame:
     rgb: np.ndarray
     intrinsics: np.ndarray
     world_from_camera: np.ndarray
+    depth_m: np.ndarray | None = None
 
 
 class Station(Protocol):
@@ -106,6 +107,23 @@ def triangulate(frames, marker, *, max_ray_gap=.004, min_sine=.12):
     return points.mean(axis=0)
 
 
+
+def depth_position(frames, marker, max_disagreement=.012):
+    estimates = []
+    for frame in frames:
+        pixel = find_marker(frame, marker)
+        if pixel is None or frame.depth_m is None:
+            continue
+        col, row = np.rint(pixel).astype(int)
+        z = frame.depth_m[row, col]
+        if not np.isfinite(z) or z <= 0:
+            continue
+        ray = np.linalg.solve(frame.intrinsics, np.r_[pixel, 1.])
+        estimates.append((frame.world_from_camera @ np.r_[z * ray, 1.])[:3])
+    if not estimates or (len(estimates) == 2 and np.linalg.norm(estimates[0] - estimates[1]) > max_disagreement):
+        return None
+    return np.mean(estimates, axis=0)
+
 def pose_dict(pose):
     return {"position": vector(pose.xyz), "rotation": dict(zip("wxyz", pose.wxyz, strict=True))}
 
@@ -181,12 +199,23 @@ class HubContext:
 
 
 class Runner:
-    def __init__(self, station: Station, bounds: Bounds, *, gripper_open_m=.06, gripper_closed_m=0., advisor=None):
+    def __init__(self, station: Station, bounds: Bounds, *, gripper_open_m=.06, gripper_closed_m=0., advisor=None,
+                 escalation_after=1, on_event=None, sensor_mode="rgb"):
         if not np.all(np.isfinite((gripper_open_m, gripper_closed_m))) or not 0 <= gripper_closed_m < gripper_open_m:
             raise ValueError("expected 0 <= gripper_closed_m < gripper_open_m")
         self.station = station
         self.hub = HubContext(station, bounds, gripper_open_m, gripper_closed_m)
         self.advisor = advisor
+        if escalation_after < 1 or sensor_mode not in {"rgb", "depth"}:
+            raise ValueError("invalid escalation threshold or sensor mode")
+        self.escalation_after = escalation_after
+        self.on_event = on_event
+        self.localize = triangulate if sensor_mode == "rgb" else depth_position
+
+    def emit(self, report, state):
+        if self.on_event is not None:
+            self.on_event({"step": report["step"], "state": state, "failure": report.get("failure"),
+                           "recovery": report.get("recovery"), "rgb_delta_m": report.get("rgb_delta_m")})
 
     def observe(self):
         return self.station.capture("top"), self.station.capture("wrist")
@@ -198,12 +227,14 @@ class Runner:
             results.append(report)
             try:
                 self.run_step(step, report)
+                self.emit(report, "complete")
             except Exception as exc:
                 report["failure"] = str(exc) or type(exc).__name__
                 try:
                     self.station.stop()
                 except Exception as stop_exc:
                     report["stop_error"] = str(stop_exc) or type(stop_exc).__name__
+                self.emit(report, "blocked")
                 break
         return {"passed": bool(results) and all(r["advance"] for r in results), "steps": results}
 
@@ -237,12 +268,15 @@ class Runner:
         return result["route"]
 
     def recovery(self, report, cause, actions, frames):
+        counts = report.setdefault("failure_counts", {})
+        count = counts[cause] = counts.get(cause, 0) + 1
+        self.emit(report, "recovery")
         menu = tuple(actions)
         decision = {"action": menu[1], "reason": "configured recovery"} if len(menu) > 1 else {"action": "stop"}
-        if self.advisor is not None:
+        if self.advisor is not None and count >= self.escalation_after:
             try:
                 decision = self.advisor({
-                    "step": report["step"], "failure": cause, "views": ["top", "wrist"],
+                    "step": report["step"], "failure": cause, "failure_count": count, "views": ["top", "wrist"],
                     "allowed_actions": list(menu),
                 }, frames)
             except Exception as exc:
@@ -250,6 +284,7 @@ class Runner:
         if not isinstance(decision, dict) or decision.get("action") not in menu:
             decision = {"action": "stop", "reason": "unavailable action"}
         report["recovery"] = {"action": decision["action"], "reason": str(decision.get("reason", ""))[:400]}
+        self.emit(report, "recovery")
         return decision["action"]
 
     def run_step(self, step, report):
@@ -265,23 +300,32 @@ class Runner:
                 or not np.all(np.isfinite(step.seat_tolerance)) or min(step.seat_tolerance) <= 0):
             raise Failed("invalid_step_geometry")
         rotation = step.grasp_wxyz or self.station.read_pose().wxyz
-        start = triangulate(self.observe(), step.marker)
+        self.emit(report, "locate")
+        start = self.localize(self.observe(), step.marker)
         if start is None:
             raise Failed("object_not_localized")
+        self.emit(report, "grasp")
         route = self.grasp(step, start, rotation, report)
-        if route == "gave_up":
+        max_retries = self.escalation_after if self.advisor is not None else 1
+        for retry in range(max_retries):
+            if route != "gave_up":
+                break
             pose = self.station.read_pose()
             self.move(Pose((pose.xyz[0], pose.xyz[1], pose.xyz[2] + step.hover), pose.wxyz))
-            if self.recovery(report, "empty_grasp", ("stop", "retry_grasp"), self.observe()) == "retry_grasp":
-                start = triangulate(self.observe(), step.marker)
-                if start is not None:
-                    route = self.grasp(step, start, rotation, report, "_retry")
+            if self.recovery(report, "empty_grasp", ("stop", "retry_grasp"), self.observe()) != "retry_grasp":
+                break
+            start = self.localize(self.observe(), step.marker)
+            if start is None:
+                break
+            self.emit(report, "grasp")
+            suffix = "_retry" if retry == 0 else f"_retry_{retry + 1}"
+            route = self.grasp(step, start, rotation, report, suffix)
         if route != "held":
             raise Failed(f"grasp_{route}")
 
         held_at = self.station.read_pose()
         self.move(Pose((held_at.xyz[0], held_at.xyz[1], held_at.xyz[2] + step.hover), held_at.wxyz))
-        held = triangulate(self.observe(), step.marker)
+        held = self.localize(self.observe(), step.marker)
         tool = np.asarray(self.station.read_pose().xyz)
         if held is None or np.linalg.norm(held - tool + [0., 0., step.marker_to_tcp_z]) > .018:
             raise Failed("grasp_not_rgb_verified")
@@ -289,11 +333,14 @@ class Runner:
 
         expected = np.asarray(step.expected_marker)
         target = expected + [0., 0., step.marker_to_tcp_z]
+        self.emit(report, "align")
         self.hover(target, step, rotation, report, "target_hover")
+        self.emit(report, "mate")
         if insertion is not None:
             retreat = self.insert(insertion, report)
         else:
             self.move(Pose(tuple(target), rotation))
+        self.emit(report, "release")
         self.station.set_gripper(True)
         if insertion is None:
             after = self.station.read_pose()
@@ -301,14 +348,18 @@ class Runner:
         self.move(retreat)
         if step.inspection_pose is not None:
             self.move(step.inspection_pose)
-        if not self.verify(step, report):
-            if (self.recovery(report, "placement_unverified", ("stop", "rescan"), self.observe()) != "rescan"
-                    or not self.verify(step, report)):
+        self.emit(report, "verify")
+        for retry in range(max_retries + 1):
+            if self.verify(step, report):
+                break
+            if (retry == max_retries
+                    or self.recovery(report, "placement_unverified", ("stop", "rescan"), self.observe()) != "rescan"):
                 raise Failed("placement_unverified")
+            self.emit(report, "verify")
         report["advance"] = True
 
     def verify(self, step, report):
-        center = triangulate(self.observe(), step.marker)
+        center = self.localize(self.observe(), step.marker)
         if center is None:
             report["rgb_delta_m"] = None
             return False
@@ -316,7 +367,7 @@ class Runner:
         report["rgb_delta_m"] = delta.tolist()
         return np.linalg.norm(delta[:2]) <= step.seat_tolerance[0] and abs(delta[2]) <= step.seat_tolerance[1]
 
-    def insert(self, spec, report, *, retry=False):
+    def insert(self, spec, report, *, retry=0):
         mouth = spec.observe_opening(self.observe())
         if (mouth is None or np.shape(mouth) != (3,) or not np.all(np.isfinite(mouth))
                 or np.linalg.norm(mouth - spec.mouth) > spec.mouth_tolerance):
@@ -324,7 +375,7 @@ class Runner:
         inputs = dict(hole_centre=vector(mouth), hole_axis=vector(spec.inward),
                       peg_in_tcp=pose_dict(spec.tip_in_tcp), check_reach=False)
         aligned = align_pre_insert.run(self.hub, **inputs, standoff=spec.standoff)
-        suffix = "_retry" if retry else ""
+        suffix = ("_retry" if retry == 1 else f"_retry_{retry}") if retry else ""
         report["skills"][f"pre_insert{suffix}"] = aligned
         if aligned["route"] != "aligned":
             raise Failed(f"pre_insert_{aligned['route']}")
@@ -341,7 +392,8 @@ class Runner:
             return read_hub_pose(aligned["pre_insert_pose"])
         withdraw = getattr(self.station, "withdraw_pose", None)
         read_width = getattr(self.station, "jaw_width_m", None)
-        if (not retry and pushed["route"] == "stopped_short" and callable(withdraw)
+        max_retries = self.escalation_after if self.advisor is not None else 1
+        if (retry < max_retries and pushed["route"] == "stopped_short" and callable(withdraw)
                 and callable(read_width) and read_width() > self.hub.gripper_closed_m + .003
                 and self.recovery(report, "insertion_blocked", ("stop", "withdraw_and_retry"),
                                   self.observe()) == "withdraw_and_retry"):
@@ -349,5 +401,5 @@ class Runner:
             if (not withdraw(clear)
                     or np.linalg.norm(np.asarray(self.station.read_pose().xyz) - clear.xyz) > .004):
                 raise Failed("withdrawal_not_verified")
-            return self.insert(spec, report, retry=True)
+            return self.insert(spec, report, retry=retry + 1)
         raise Failed(f"guarded_push_{pushed['route']}")

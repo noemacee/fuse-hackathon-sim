@@ -1,0 +1,399 @@
+"""Single-YAM rendering and RGB-verified rehearsal of the Fuse assembly."""
+
+from contextlib import contextmanager
+from dataclasses import dataclass
+import json
+from pathlib import Path
+from time import perf_counter
+from xml.etree.ElementTree import SubElement, parse, tostring
+
+import cv2
+import numpy as np
+from scipy.spatial.transform import Rotation
+
+from .calibration import fixture_fit, image_to_plane
+from .core import Failed, Frame, Marker, Pose, depth_position, triangulate
+from .rgb_station import mujoco_frame
+
+ASSETS = Path(__file__).with_name("assets")
+TABLE = .798
+BASE = np.array((0., -.300, TABLE + .220))
+UP = np.array((0., 0., 1.))
+DOWN = Rotation.from_euler("x", np.pi)
+PART_MARKER = Marker((144, 100, 115), (178, 255, 255), 4)
+LARGE_ROD_MARKER = Marker((72, 100, 115), (92, 255, 255), 4)
+LANDMARK = Marker((22, 155, 150), (40, 255, 255), 6)
+CORNERS = np.array([[-.157, -.158], [.179, -.105], [.157, .158], [-.157, .158]])
+PROFILE_NAMES = ("nominal", "shifted")
+
+
+@dataclass(frozen=True)
+class Profile:
+    xy: tuple = (0., 0.)
+    yaw_deg: float = 0.
+    top_offset: tuple = (0., 0., 0.)
+    wrist_fovy: float = 75.
+
+
+PROFILES = {
+    "nominal": Profile(),
+    "shifted": Profile((.013, -.011), 4.5, (.045, -.038, .055), 69.),
+}
+
+
+def xyz(values):
+    return " ".join(f"{float(value):.9g}" for value in values)
+
+
+def yaw(angle):
+    return Rotation.from_rotvec(UP * angle)
+
+
+def camera_axes(position, target):
+    back = np.asarray(position) - target
+    back /= np.linalg.norm(back)
+    right = np.cross((0., 1., 0.), back)
+    right /= np.linalg.norm(right)
+    return xyz(np.r_[right, np.cross(back, right)])
+
+
+def build_scene(profile):
+    arm_dir = ASSETS / "yam4310"
+    root = parse(arm_dir / "yam_linear_4310.xml").getroot()
+    root.remove(root.find("keyframe"))
+    root.find("compiler").attrib.pop("meshdir")
+    meshes = {}
+    for element in root.findall("./asset/mesh"):
+        path = element.get("file")
+        meshes[path] = (arm_dir / "assets" / path).read_bytes()
+    fixture_root = parse(ASSETS / "fuse_geometry.xml").getroot()
+    root.find("asset").extend(fixture_root.find("asset"))
+    workcell = root.find("worldbody")
+    arm = workcell.find("body")
+    arm.set("pos", xyz(BASE))
+    arm.set("quat", xyz(yaw(np.pi / 2).as_quat(scalar_first=True)))
+    workcell.extend(fixture_root.find("worldbody"))
+    SubElement(workcell, "geom", name="yam_riser", type="box", size=".049 .045 .110",
+               pos=xyz(BASE - .110 * UP), rgba=".17 .23 .27 1")
+    for name in ("practice_fixture", "practice_electrode_seat"):
+        fixture = workcell.find(f"./body[@name='{name}']")
+        current = np.fromstring(fixture.get("pos"), sep=" ")
+        fixture.set("pos", xyz(current + [*profile.xy, 0.]))
+        fixture.set("quat", xyz(yaw(np.deg2rad(profile.yaw_deg)).as_quat(scalar_first=True)))
+    rotation = yaw(np.deg2rad(profile.yaw_deg))
+    for geom in workcell.findall("./geom"):
+        position = np.fromstring(geom.get("pos", "0 0 0"), sep=" ")
+        if np.linalg.norm(position[:2]) < .15 and TABLE < position[2] < TABLE + .04:
+            geom.set("pos", xyz(rotation.apply(position) + [*profile.xy, 0.]))
+    for xy in CORNERS:
+        pos = rotation.apply([*xy, TABLE + .002]) + [*profile.xy, 0.]
+        SubElement(workcell, "geom", type="cylinder", size=".005 .0007", pos=xyz(pos),
+                   rgba=".98 .89 .025 1", contype="0", conaffinity="0")
+    pos = np.array((0., 0., TABLE + .99)) + profile.top_offset
+    SubElement(workcell, "camera", name="top", pos=xyz(pos),
+               xyaxes=camera_axes(pos, (0., 0., TABLE)), fovy="56")
+    wrist = arm.find(".//camera[@name='wrist_cam']")
+    wrist.attrib.update(name="wrist", fovy=str(profile.wrist_fovy))
+    for key in ("focal", "resolution", "sensorsize"):
+        wrist.attrib.pop(key, None)
+    visual = SubElement(root, "visual")
+    SubElement(visual, "global", offwidth="960", offheight="720")
+    SubElement(visual, "quality", shadowsize="2048")
+    return tostring(root, encoding="unicode"), meshes
+
+
+def project(frame, point):
+    rotation = frame.world_from_camera[:3, :3]
+    local = rotation.T @ (point - frame.world_from_camera[:3, 3])
+    if local[2] <= 0:
+        return None
+    return (frame.intrinsics @ (local / local[2]))[:2]
+
+
+def nearby(frame, marker, point, radius):
+    center = project(frame, point)
+    if center is None:
+        return None
+    u, v = np.rint(center).astype(int)
+    h, w = frame.rgb.shape[:2]
+    a, b = max(0, u - radius), max(0, v - radius)
+    c, d = min(w, u + radius + 1), min(h, v + radius + 1)
+    if a >= c or b >= d:
+        return None
+    patch = cv2.cvtColor(frame.rgb[b:d, a:c], cv2.COLOR_RGB2HSV)
+    mask = cv2.inRange(patch, np.array(marker.hsv_low), np.array(marker.hsv_high))
+    _, _, stats, centers = cv2.connectedComponentsWithStats(mask)
+    ids = 1 + np.flatnonzero(stats[1:, cv2.CC_STAT_AREA] >= marker.min_pixels)
+    if len(ids) == 0:
+        return None
+    candidates = centers[ids] + [a, b]
+    return candidates[np.argmin(np.linalg.norm(candidates - center, axis=1))]
+
+
+def measure(frames, prior, mode, marker=PART_MARKER):
+    # Keep the detector constrained to the task's recorded geometry.
+    cropped = []
+    for frame in frames:
+        pixel = nearby(frame, marker, prior, 31)
+        rgb = np.zeros_like(frame.rgb)
+        if pixel is not None:
+            u, v = np.rint(pixel).astype(int)
+            a, b = max(0, u - 5), max(0, v - 5)
+            rgb[b:v+6, a:u+6] = frame.rgb[b:v+6, a:u+6]
+        cropped.append(Frame(rgb, frame.intrinsics, frame.world_from_camera, frame.depth_m))
+    return (triangulate if mode == "rgb" else depth_position)(cropped, marker)
+
+
+class YamRehearsal:
+    """Kinematic reach and camera rehearsal with a rigid simulated attachment."""
+
+    def __init__(self, mj, model, data, renderer, *, depth=False, on_pose=None):
+        self.mj, self.model, self.data, self.renderer = mj, model, data, renderer
+        self.depth = depth
+        self.on_pose = on_pose
+        self.site = model.site("grasp_site").id
+        self.ranges = model.jnt_range[:6].copy()
+        self.scratch = mj.MjData(model)
+        self.data.qpos[:6] = (0., 1.047, 1.047, 0., 0., 0.)
+        self.data.qpos[6:8] = .045
+        self.held = None
+        self.part_offset = None
+        self.mj.mj_forward(model, data)
+
+    def tool_down(self, point, offset=0.):
+        direction = np.asarray(point) - BASE
+        heading = np.arctan2(direction[1], direction[0])
+        return yaw(heading + np.pi / 3 + offset) * DOWN
+
+    def capture(self, role):
+        return mujoco_frame(self.model, self.data, self.renderer, role, depth=self.depth)
+
+    def observe(self):
+        return self.capture("top"), self.capture("wrist")
+
+    def read_pose(self):
+        position = self.data.site_xpos[self.site].copy()
+        rotation = Rotation.from_matrix(self.data.site_xmat[self.site].reshape(3, 3))
+        return Pose(tuple(position), tuple(rotation.as_quat(scalar_first=True)))
+
+    def solve(self, position, orientation, seed):
+        mj, model, data = self.mj, self.model, self.scratch
+        target = orientation.as_matrix()
+        jp = np.zeros((3, model.nv))
+        jr = np.zeros((3, model.nv))
+        q = np.asarray(seed).copy()
+        for _ in range(100):
+            data.qpos[:6] = q
+            mj.mj_forward(model, data)
+            rotation_error = Rotation.from_matrix(target @ data.site_xmat[self.site].reshape(3, 3).T).as_rotvec()
+            offset = position - data.site_xpos[self.site]
+            if np.linalg.norm(offset) < .0014 and np.linalg.norm(rotation_error) < .045:
+                return q
+            mj.mj_jacSite(model, data, jp, jr, self.site)
+            jac = np.vstack((jp[:, :6], .13 * jr[:, :6]))
+            eps = np.r_[offset, .13 * rotation_error]
+            update = jac.T @ np.linalg.solve(jac @ jac.T + .0018**2 * np.eye(6), eps)
+            q = np.clip(q + max(.08, min(1., .19 / max(np.linalg.norm(update), 1e-9))) * update,
+                        self.ranges[:, 0], self.ranges[:, 1])
+        return None
+
+    def find_ik(self, position, orientation, seed=None):
+        initial = self.data.qpos[:6] if seed is None else seed
+        for q in (initial, (0, 1.1, 1.1, 0, 0, 0), (0, 1.9, 1.7, 0, 0, 0), (0, 2.8, 2.4, 0, 0, 0),
+                  (-1.4, 1.2, 1.8, 0, .5, -1), (1.4, 1.2, 1.8, 0, -.5, 1)):
+            goal = self.solve(position, orientation, q)
+            if goal is not None:
+                return goal
+        return None
+
+    def move(self, position, orientation, *, pace=6):
+        initial = self.data.qpos[:6].copy()
+        goal = self.find_ik(position, orientation, initial)
+        if goal is None:
+            raise Failed(f"YAM IK could not reach {np.round(position, 3).tolist()}")
+        for t in np.linspace(0., 1., pace + 1)[1:]:
+            smooth = t * t * (3. - 2. * t)
+            self.data.qpos[:6] = initial + smooth * (goal - initial)
+            self.mj.mj_forward(self.model, self.data)
+            if self.held is not None:
+                tcp = Rotation.from_matrix(self.data.site_xmat[self.site].reshape(3, 3))
+                local_position, local_rotation = self.part_offset
+                self.model.body_pos[self.held] = self.data.site_xpos[self.site] + tcp.apply(local_position)
+                self.model.body_quat[self.held] = (tcp * local_rotation).as_quat(scalar_first=True)
+                self.mj.mj_forward(self.model, self.data)
+            if self.on_pose is not None:
+                self.on_pose(self)
+
+    def grasp(self, name):
+        self.held = self.model.body(name).id
+        tool = Rotation.from_matrix(self.data.site_xmat[self.site].reshape(3, 3))
+        object_rot = Rotation.from_quat(self.model.body_quat[self.held], scalar_first=True)
+        self.part_offset = (tool.inv().apply(self.model.body_pos[self.held] - self.data.site_xpos[self.site]),
+                            tool.inv() * object_rot)
+        self.data.qpos[6:8] = .005
+        self.mj.mj_forward(self.model, self.data)
+
+    def release(self):
+        self.held = None
+        self.part_offset = None
+        self.data.qpos[6:8] = .045
+        self.mj.mj_forward(self.model, self.data)
+
+    def calibrate(self):
+        start = perf_counter()
+        top = self.capture("top")
+        measured = []
+        for xy in CORNERS:
+            hit = nearby(top, LANDMARK, np.r_[xy, TABLE + .0027], 30)
+            if hit is None:
+                measured.append(None)
+                continue
+            measured.append(image_to_plane(top, hit, TABLE + .0027)[:2])
+        visible = [i for i, point in enumerate(measured) if point is not None]
+        if len(visible) < 3:
+            raise Failed("fixture calibration needs three visible landmarks")
+        fit = fixture_fit(CORNERS[visible], [measured[i] for i in visible])
+        if fit.rms_m > .004:
+            raise Failed("fixture landmark fit exceeds 4 mm")
+        return fit, perf_counter() - start
+
+
+@contextmanager
+def open_workcell(profile="nominal", *, depth=False, on_pose=None):
+    import mujoco
+
+    xml, assets = build_scene(PROFILES[profile])
+    model = mujoco.MjModel.from_xml_string(xml, assets)
+    data = mujoco.MjData(model)
+    with mujoco.Renderer(model, width=840, height=630) as renderer:
+        yield YamRehearsal(mujoco, model, data, renderer, depth=depth, on_pose=on_pose)
+
+
+def recipe():
+    return json.loads((ASSETS / "fuse_recipe.json").read_text())
+
+
+def seat_target(part, fit):
+    target = np.array(part["target"])
+    target[:2] = fit.apply_xy(target[:2])
+    turn = part["yaw"] + fit.yaw_rad
+    return target, turn
+
+
+def as_calibration(fit, seconds):
+    return {"xy_mm": (1000 * fit.translation).tolist(), "yaw_deg": float(np.rad2deg(fit.yaw_rad)),
+            "rms_mm": 1000 * fit.rms_m, "seconds": seconds}
+
+
+def run_fuse(station, *, mode="rgb", on_event=None, advisor=None, limit=19):
+    """Run the 19 placements in the practice twin. Detections gate advancement."""
+    from .core import Runner
+
+    class RehearsalRunner(Runner):
+        def __init__(self):
+            self.advisor = advisor
+            self.escalation_after = 2
+            self.on_event = on_event
+            self.station = station
+
+    transitions = RehearsalRunner()
+    results = []
+    fit, seconds = station.calibrate()
+    calibration = as_calibration(fit, seconds)
+    if on_event is not None:
+        on_event({"state": "calibration", "calibration": calibration})
+    home = np.array((0., -.135, 1.141))
+
+    def emit(state):
+        transitions.emit(report, state)
+
+    for part in recipe()[:limit]:
+        report = {"step": part["name"].replace("_", " ").title(), "advance": False}
+        results.append(report)
+        try:
+            emit("locate")
+            start = np.array(part["source"])
+            local = np.array(part["marker_local"])
+            optical = LARGE_ROD_MARKER if part["kind"] == "rod_down" else PART_MARKER
+            source_rot = Rotation.from_quat(part["quaternion"], scalar_first=True)
+            prior = start + source_rot.apply(local)
+            frame = station.capture("top")
+            hit = nearby(frame, optical, prior, 20)
+            if hit is None:
+                raise Failed("source part marker is not visible")
+            observed = image_to_plane(frame, hit, prior[2])
+            start += observed - prior
+            offset = np.array((0., 0., part["grasp_height"]))
+            if part["kind"] in {"insulator", "midplane", "trigger", "fitting"}:
+                offset[0] = -local[0] if part["kind"] == "midplane" else local[0]
+                offset[2] = local[2] - .004
+            pick = start + source_rot.apply(offset)
+            target, angle = seat_target(part, fit)
+            end_rot = yaw(angle)
+            seat = target + end_rot.apply(offset)
+            outward = part["outward"]
+            outward = None if outward is None else yaw(fit.yaw_rad).apply(outward)
+            preseat = seat + (.047 * UP if outward is None else .039 * outward)
+            height = max(pick[2], preseat[2], TABLE + .16) + .03
+            pick_high = np.r_[pick[:2], height]
+            target_high = np.r_[preseat[:2], height]
+            for turn in (0, -15, 15, -30, 30, -45, 45, -60, 60, -90, 90, 120, -120, 180):
+                placing_rotation = station.tool_down(seat, np.deg2rad(turn))
+                pick_rotation = source_rot * end_rot.inv() * placing_rotation
+                waypoints = ((pick_high, pick_rotation), (pick, pick_rotation), (target_high, placing_rotation),
+                             (preseat, placing_rotation), (seat, placing_rotation))
+                if all(station.find_ik(point, orient) is not None for point, orient in waypoints):
+                    break
+            else:
+                raise Failed(f"no single-arm wrist orientation for the pickup and seat of {report['step']}")
+
+            emit("grasp")
+            station.move(pick_high, pick_rotation)
+            station.move(pick, pick_rotation)
+            station.grasp(part["name"])
+            station.move(pick_high, pick_rotation)
+            emit("align")
+            station.move(target_high, placing_rotation)
+            station.move(preseat, placing_rotation)
+            emit("mate")
+            station.move(seat, placing_rotation)
+            emit("release")
+            station.release()
+            station.move(preseat, placing_rotation)
+            station.move(target_high, placing_rotation)
+            emit("verify")
+            marker = target + end_rot.apply(local)
+            measured = None
+            for attempt, shift in enumerate(((.03, -.105, .165), (-.095, -.095, .17), (.09, -.095, .19))):
+                if attempt:
+                    action = transitions.recovery(report, "seat_not_verified", ("stop", "rescan"), station.observe())
+                    if action != "rescan":
+                        break
+                    emit("verify")
+                scan = marker + shift
+                rotation = station.tool_down(scan)
+                try:
+                    station.move(scan, rotation)
+                except Failed:
+                    continue
+                measured = measure(station.observe(), marker, mode, optical)
+                if measured is not None:
+                    delta = measured - marker
+                    if np.linalg.norm(delta[:2]) < .013 and abs(delta[2]) < .013:
+                        report["rgb_delta_m"] = delta.tolist()
+                        break
+                    measured = None
+            if measured is None:
+                raise Failed("seating could not be verified from calibrated images")
+            report["advance"] = True
+            emit("complete")
+            try:
+                station.move(home, station.tool_down(home), pace=3)
+            except Failed:
+                pass
+        except Failed as exc:
+            report["failure"] = str(exc)
+            emit("blocked")
+            break
+    return {"passed": len(results) == limit and all(r["advance"] for r in results),
+            "calibration": calibration, "steps": results, "sensor": mode}

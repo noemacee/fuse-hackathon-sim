@@ -2,7 +2,36 @@
 
 A Code-as-Policy runner for one gripper, a top camera, and a wrist camera. It advances each step only after fresh RGB confirms the expected part, lateral position, and height. The same runner takes either a MuJoCo station or a YAM station.
 
-## Run the example
+## Run the Fuse workcell
+
+```sh
+uv sync --locked --group sim
+uv run --locked --group sim python -m yam_starter.console
+```
+
+Open <http://127.0.0.1:8765>. The console shows both live RGB feeds, the active policy state and recovery branch, and the 19-step sequence. Choose a calibration profile and RGB-only or depth input. **Calibrate** estimates the fixture transform and reports its residual and elapsed time. **Run assembly** starts from a fresh simulation. **Stop after motion** stops at the next published motion boundary. Use the physical station's emergency stop for immediate hardware stops.
+
+The built-in workcell keeps the original Fuse fixture and practice-piece geometry with a compact one-arm staging layout. Its YAM and 4310 gripper use the [MuJoCo Menagerie model](https://github.com/google-deepmind/mujoco_menagerie/tree/526cc497b73413ecd990200b926be9357c6e6b26/i2rt_yam). The built-in run is a kinematic rehearsal. The arm solves full pose IK, objects follow a simulated rigid attachment during transport, and release leaves the result visible to the RGB or depth verifier. This tests reach, sequencing, cameras, and the advancement gate. Contact, collision clearance, slip, and gripping force need validation in the event environment.
+
+```sh
+uv run --locked --group sim python -m yam_starter --backend fuse --profile nominal --sensor rgb --output outputs/fuse-nominal-rgb.json
+uv run --locked --group sim python -m yam_starter --backend fuse --profile shifted --sensor rgb --output outputs/fuse-shifted-rgb.json
+uv run --locked --group sim python -m yam_starter --backend fuse --profile shifted --sensor depth --output outputs/fuse-shifted-depth.json
+```
+
+The shifted profile moves the fixture by 13 mm and −11 mm, rotates it 4.5°, and changes the camera setup. The timed measurement fits the fixture from rendered fiducials using the camera calibration supplied by the station. The elapsed time excludes camera intrinsics and hand–eye calibration. Each sim profile can be changed in `yam_starter/fuse_workcell.py`. The geometry exporter is `tools/export_fuse_layout.py` and uses the original Fuse repo on its Python path.
+
+For the event, connect the real and MuJoCo station factories to the same policy runner and console.
+
+```sh
+uv run --locked --group sim python -m yam_starter.console --sim event_setup:mujo --real event_setup:real
+```
+
+The real tab shows both feeds without commanding motion by default. Add `--allow-hardware-motion` at launch after validating the station adapter and task. Use `--gripper-open-mm` and `--gripper-closed-mm` for the measured jaw travel. The supplied factory owns hardware calibration, contact controls, and operating envelope. A camera can provide registered metric depth via `Camera.read_depth_m`. RGB-only recipes remain available when depth is missing. Keep fixtures observable from an inspection pose after release.
+
+The console and CLI route repeated failures at the same step and failure type to the optional recovery model. The first failure uses a bounded local action. On the second, `--recovery-model gpt-6.2-astra` requests that model as a selector over the actions in the runner's menu. The model id must be available to the selected Codex account. The adapter exposes a rescan for uncertain seating, and an event hardware backend can expose additional validated actions such as guarded withdrawal. Model errors stop the affected step.
+
+## Run the small example
 
 ```sh
 uv sync --locked --group sim

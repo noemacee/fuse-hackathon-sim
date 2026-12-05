@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fuse Workcell</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <div class="workcell">
+      <header class="masthead">
+        <div class="identity">
+          <div class="fuse-mark" aria-hidden="true"><i></i><i></i><i></i></div>
+          <div>
+            <h1>Fuse Workcell</h1>
+            <p>Single-arm assembly</p>
+          </div>
+        </div>
+        <div class="mode" role="group" aria-label="Workcell mode">
+          <button type="button" data-mode="sim" aria-pressed="true">
+            Simulation</button
+          ><button type="button" data-mode="real" aria-pressed="false">
+            Real arm
+          </button>
+        </div>
+        <div id="connection" class="connection">
+          <b></b><span>Connecting</span>
+        </div>
+      </header>
+      <main>
+        <section class="station" aria-label="Workcell cameras and run controls">
+          <div class="section-head">
+            <h2>Camera feeds</h2>
+            <span id="mode-label">MuJoCo / YAM</span>
+          </div>
+          <div class="feeds">
+            <figure class="feed main-feed">
+              <figcaption>
+                <b>Top camera</b><span id="top-state">Awaiting feed</span>
+              </figcaption>
+              <div class="image">
+                <img
+                  id="top"
+                  alt="Top-down camera view of the Fuse assembly workcell"
+                />
+                <p class="no-feed">Top camera unavailable</p>
+              </div>
+            </figure>
+            <figure class="feed wrist-feed">
+              <figcaption>
+                <b>Wrist camera</b><span id="wrist-state">Awaiting feed</span>
+              </figcaption>
+              <div class="image">
+                <img
+                  id="wrist"
+                  alt="Wrist camera view of the active part and fixture"
+                />
+                <p class="no-feed">Wrist camera unavailable</p>
+              </div>
+            </figure>
+          </div>
+          <div id="hint" class="hint" role="status"></div>
+          <div class="control-strip">
+            <label
+              >Calibration profile<select id="profile">
+                <option value="nominal">Nominal station</option>
+                <option value="shifted">Shifted station</option>
+              </select></label
+            >
+            <label
+              >Perception<select id="sensor">
+                <option value="rgb">RGB only</option>
+                <option value="depth">RGB + depth</option>
+              </select></label
+            >
+            <button type="button" id="calibrate">Calibrate</button>
+            <button type="button" id="run" class="run">
+              <span aria-hidden="true">▷</span> Run assembly
+            </button>
+            <button type="button" id="stop" disabled>Stop after motion</button>
+          </div>
+          <div class="section-head measurements">
+            <h2>Calibration</h2>
+            <span id="calibration-status">Awaiting measurement</span>
+          </div>
+          <dl class="metrics">
+            <div>
+              <dt>Fixture shift</dt>
+              <dd id="shift">—</dd>
+            </div>
+            <div>
+              <dt>Fixture yaw</dt>
+              <dd id="yaw">—</dd>
+            </div>
+            <div>
+              <dt>Fit error</dt>
+              <dd id="fit">—</dd>
+            </div>
+            <div>
+              <dt>Calibration time</dt>
+              <dd id="elapsed">—</dd>
+            </div>
+          </dl>
+        </section>
+        <aside aria-label="Policy state">
+          <div class="section-head">
+            <h2>Policy state</h2>
+            <span class="mono" id="run-state">Idle</span>
+          </div>
+          <div class="step-current">
+            <p id="active-step">Ready to run</p>
+            <span id="progress">0 of 19 steps verified</span
+            ><progress id="bar" max="19" value="0"></progress>
+          </div>
+          <ol class="graph" id="graph">
+            <li data-phase="locate">
+              <b>Locate</b><span>Find the requested part</span>
+            </li>
+            <li data-phase="grasp">
+              <b>Grasp</b><span>Confirm retention</span>
+            </li>
+            <li data-phase="align">
+              <b>Align</b><span>Approach the fixture</span>
+            </li>
+            <li data-phase="mate">
+              <b>Mate</b><span>Execute the placement</span>
+            </li>
+            <li data-phase="release">
+              <b>Release</b><span>Retract the gripper</span>
+            </li>
+            <li data-phase="verify">
+              <b>Verify</b><span>Check the seated part</span>
+            </li>
+            <li data-phase="recovery" class="recovery">
+              <b>Recovery</b
+              ><span id="recovery-label"
+                >Consult Astra after repeated failures</span
+              >
+            </li>
+          </ol>
+          <section aria-label="Assembly sequence" class="ledger">
+            <div class="section-head"><h2>Assembly sequence</h2></div>
+            <ol id="ledger"></ol>
+          </section>
+        </aside>
+      </main>
+      <footer>
+        <span id="workcell-kind">Simulation ready</span
+        ><span id="model-state">Recovery model off</span>
+      </footer>
+    </div>
+  </body>
+</html>

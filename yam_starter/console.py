@@ -1,0 +1,303 @@
+"""Serve the local Fuse workcell dashboard and backend event stream."""
+
+import argparse
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+from queue import Empty, Queue
+from threading import Event, Lock, Thread
+from time import monotonic
+
+import cv2
+
+from .__main__ import load_factory
+from .core import Runner
+from .fuse_workcell import PROFILE_NAMES, as_calibration, open_workcell, recipe, run_fuse
+from .recovery_agent import codex_advisor
+
+STATIC = Path(__file__).with_name("dashboard")
+
+
+class Session:
+    def __init__(self, real=None, *, sim=None, allow_hardware=False, model=None, gripper_open_m=.06,
+                 gripper_closed_m=0.):
+        self.real, self.sim, self.allow_hardware = real, sim, allow_hardware
+        self.gripper_open_m, self.gripper_closed_m = gripper_open_m, gripper_closed_m
+        self.advisor = codex_advisor(model) if model else None
+        self.lock, self.stop = Lock(), Event()
+        self.jobs = Queue()
+        self.frames = {}
+        self.frame_index = 0
+        self.state = {
+            "mode": "sim", "profile": "nominal", "sensor": "rgb", "status": "ready",
+            "can_run": True, "steps": self.sim_steps(), "completed": 0, "phase": None, "step": None,
+            "frame": 0, "calibration": None, "recovery": None, "message": "", "advisor": model,
+            "station_kind": "Kinematic rehearsal",
+        }
+        self.last_frame = 0.
+
+    @staticmethod
+    def sim_steps():
+        return [p["name"].replace("_", " ").title() for p in recipe()]
+
+    def snapshot(self):
+        with self.lock:
+            return self.state.copy()
+
+    def assign(self, **changes):
+        with self.lock:
+            self.state.update(changes)
+
+    def clear_frames(self):
+        with self.lock:
+            self.frames = {}
+            self.state["frame"] = 0
+
+    def submit(self, payload):
+        command = payload.get("command")
+        with self.lock:
+            state = self.state
+            if command == "stop":
+                if state["status"] != "running":
+                    raise ValueError("The policy is idle.")
+                self.stop.set()
+                state["message"] = "Stop requested. The arm will stop at the next motion boundary."
+                return
+            if state["status"] in {"running", "calibrating", "loading"}:
+                raise ValueError("A workcell operation is already in progress.")
+            if command == "mode":
+                mode = payload.get("mode")
+                if mode not in {"sim", "real"}:
+                    raise ValueError("Unknown station.")
+                state.update(mode=mode, calibration=None, completed=0, phase=None, step=None,
+                             recovery=None, frame=0, message="", sensor="rgb")
+                self.frames = {}
+            elif command == "setup":
+                profile = payload.get("profile", state["profile"])
+                sensor = payload.get("sensor", state["sensor"])
+                if profile not in PROFILE_NAMES or sensor not in {"rgb", "depth"}:
+                    raise ValueError("Unknown calibration profile or perception mode.")
+                if state["mode"] == "real" and "profile" in payload:
+                    raise ValueError("The hardware calibration comes from its adapter.")
+                state.update(profile=profile, sensor=sensor, calibration=None, completed=0,
+                             phase=None, step=None, recovery=None, message="")
+            elif command == "run":
+                if not state["can_run"]:
+                    raise ValueError("This station is observing only.")
+                state.update(completed=0, phase=None, step=None, recovery=None, message="")
+                self.stop.clear()
+            elif command == "calibrate":
+                if state["mode"] != "sim":
+                    raise ValueError("Measure hardware calibration through the station adapter.")
+            else:
+                raise ValueError("Unknown workcell action.")
+            state["status"] = {"run": "running", "calibrate": "calibrating"}.get(command, "loading")
+            self.jobs.put(command)
+
+    def publish(self, station, *, force=False):
+        now = monotonic()
+        if not force and now - self.last_frame < .15:
+            return
+        latest = {}
+        for role in ("top", "wrist"):
+            frame = station.capture(role)
+            bgr = cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2BGR)
+            if bgr.shape[1] > 720:
+                bgr = cv2.resize(bgr, (720, round(bgr.shape[0] * 720 / bgr.shape[1])), interpolation=cv2.INTER_AREA)
+            ok, encoded = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 84])
+            if ok:
+                latest[role] = encoded.tobytes()
+        with self.lock:
+            self.frames = latest
+            self.frame_index += 1
+            self.state["frame"] = self.frame_index
+        self.last_frame = now
+
+    def check_stop(self):
+        if self.stop.is_set():
+            raise InterruptedError("Stopped at a motion boundary.")
+
+    def phase(self, station, event):
+        self.check_stop()
+        if event["state"] == "calibration":
+            self.assign(calibration=event["calibration"])
+            return
+        if event["state"] == "complete":
+            self.assign(completed=self.snapshot()["completed"] + 1)
+        self.assign(step=event["step"], phase=event["state"], recovery=event.get("recovery"),
+                    message=event.get("failure") or "")
+        self.publish(station, force=event["state"] in {"verify", "complete", "blocked"})
+
+    def sim_job(self, command, settings):
+        def on_pose(station):
+            self.check_stop()
+            self.publish(station)
+
+        with open_workcell(settings["profile"], depth=settings["sensor"] == "depth", on_pose=on_pose) as station:
+            self.assign(can_run=True, steps=self.sim_steps(), station_kind="Kinematic rehearsal")
+            if command == "run":
+                report = run_fuse(station, mode=settings["sensor"], advisor=self.advisor,
+                                  on_event=partial(self.phase, station))
+                self.assign(calibration=report["calibration"], status="complete" if report["passed"] else "blocked")
+            elif command == "calibrate":
+                fit, seconds = station.calibrate()
+                self.assign(calibration=as_calibration(fit, seconds), status="ready")
+            else:
+                self.assign(status="ready")
+            self.publish(station, force=True)
+
+    def adapter_job(self, command, settings):
+        is_real = settings["mode"] == "real"
+        factory = self.real if is_real else self.sim
+        allowed = self.allow_hardware if is_real else True
+        if factory is None:
+            self.clear_frames()
+            self.assign(status="disconnected", can_run=False, steps=[],
+                        message="Supply a station factory with --real to connect the physical YAM.")
+            return
+
+        with factory() as (station, bounds, steps):
+            steps = tuple(steps)
+            self.assign(can_run=allowed, steps=[step.name for step in steps],
+                        station_kind="Hardware adapter" if is_real else "Simulator adapter")
+            self.publish(station, force=True)
+            try:
+                if command == "run" and allowed:
+                    runner = Runner(station, bounds, sensor_mode=settings["sensor"], advisor=self.advisor,
+                                    escalation_after=2, on_event=partial(self.phase, station),
+                                    gripper_open_m=self.gripper_open_m, gripper_closed_m=self.gripper_closed_m)
+                    result = runner.run(steps)
+                    self.assign(status="complete" if result["passed"] else "blocked")
+                elif command == "calibrate":
+                    calibrate = getattr(station, "calibrate", None)
+                    if not callable(calibrate):
+                        raise ValueError("The simulator adapter supplies its own calibrated frames.")
+                    fit, seconds = calibrate()
+                    self.assign(calibration=as_calibration(fit, seconds), status="ready")
+                else:
+                    status = self.snapshot()["status"]
+                    if status not in {"complete", "blocked", "stopped"}:
+                        self.assign(status="ready" if allowed else "observe-only")
+            except InterruptedError:
+                station.stop()
+                raise
+
+    def process(self, command):
+        settings = self.snapshot()
+        try:
+            if settings["mode"] == "sim" and self.sim is None:
+                self.sim_job(command, settings)
+            else:
+                self.adapter_job(command, settings)
+        except InterruptedError as exc:
+            self.assign(status="stopped", phase=None, message=str(exc))
+        except Exception as exc:
+            self.assign(status="blocked", message=str(exc) or type(exc).__name__)
+
+
+class Handler(BaseHTTPRequestHandler):
+    def __init__(self, session, *args, **kwargs):
+        self.session = session
+        super().__init__(*args, **kwargs)
+
+    def respond(self, status, data, content_type):
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        try:
+            self.wfile.write(data)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def emit_json(self, data, status=200):
+        self.respond(status, json.dumps(data).encode(), "application/json; charset=utf-8")
+
+    def local_request(self):
+        port = self.server.server_port
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        origins = {f"http://{host}" for host in hosts}
+        return self.headers.get("Host") in hosts and self.headers.get("Origin") in (None, *origins)
+
+    def do_GET(self):
+        if not self.local_request():
+            self.emit_json({"error": "The workcell is local only."}, 403)
+            return
+        path = self.path.partition("?")[0]
+        if path == "/api/state":
+            self.emit_json(self.session.snapshot())
+        elif path in {"/frame/top", "/frame/wrist"}:
+            with self.session.lock:
+                frame = self.session.frames.get(path.rsplit("/", 1)[-1])
+            self.respond(200, frame, "image/jpeg") if frame else self.emit_json({"error": "No camera frame."}, 404)
+        elif path in {"/", "/style.css", "/app.js"}:
+            filename, content_type = {
+                "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
+                "/app.js": ("app.js", "application/javascript"),
+            }[path]
+            self.respond(200, (STATIC / filename).read_bytes(), content_type + "; charset=utf-8")
+        else:
+            self.emit_json({"error": "Route not found."}, 404)
+
+    def do_POST(self):
+        if not self.local_request():
+            self.emit_json({"error": "Workcell actions are local only."}, 403)
+            return
+        if self.path != "/api/action" or self.headers.get_content_type() != "application/json":
+            self.emit_json({"error": "Expected a workcell JSON action."}, 400)
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 2048:
+                raise ValueError("Invalid action length.")
+            payload = json.loads(self.rfile.read(length))
+            if not isinstance(payload, dict):
+                raise ValueError("Expected a JSON object.")
+            self.session.submit(payload)
+        except (ValueError, TypeError) as exc:
+            self.emit_json({"error": str(exc)}, 400)
+            return
+        self.emit_json({"accepted": True}, 202)
+
+    def log_message(self, *_):
+        pass
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--sim", help="Event simulator context-manager factory, in module:factory form")
+    parser.add_argument("--real", help="Event station context-manager factory, in module:factory form")
+    parser.add_argument("--allow-hardware-motion", action="store_true")
+    parser.add_argument("--gripper-open-mm", type=float, default=60.)
+    parser.add_argument("--gripper-closed-mm", type=float, default=0.)
+    parser.add_argument("--recovery-model", help="Codex model id, for example gpt-6.2-astra")
+    args = parser.parse_args(argv)
+    if args.allow_hardware_motion and not args.real:
+        parser.error("--allow-hardware-motion requires --real")
+    session = Session(load_factory(args.real) if args.real else None,
+                      sim=load_factory(args.sim) if args.sim else None,
+                      allow_hardware=args.allow_hardware_motion, model=args.recovery_model,
+                      gripper_open_m=args.gripper_open_mm / 1000, gripper_closed_m=args.gripper_closed_mm / 1000)
+    with ThreadingHTTPServer(("127.0.0.1", args.port), partial(Handler, session)) as server:
+        Thread(target=server.serve_forever, daemon=True).start()
+        print(f"Fuse Workcell at http://127.0.0.1:{server.server_port}", flush=True)
+        session.process("preview")
+        try:
+            while True:
+                try:
+                    command = session.jobs.get(timeout=.9)
+                except Empty:
+                    state = session.snapshot()
+                    if state["mode"] == "real" and session.real is not None and state["status"] in {"ready", "observe-only"}:
+                        session.process("preview")
+                else:
+                    session.process(command)
+        except KeyboardInterrupt:
+            server.shutdown()
+
+
+if __name__ == "__main__":
+    main()
