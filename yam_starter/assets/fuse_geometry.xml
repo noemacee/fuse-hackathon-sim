@@ -2901,7 +2901,7 @@
       <geom type="mesh" mesh="tie_rod_08_holder_0_30" rgba="0.16 0.2 0.24 1" material="anodized_finish" group="1" />
       <geom type="mesh" mesh="tie_rod_08_holder_0_31" rgba="0.16 0.2 0.24 1" material="anodized_finish" group="1" />
     </body>
-    <body name="lower_electrode" pos="0.175 -0.1778 0.79821" quat="0.968912422 0 0 0.247403959">
+    <body name="lower_electrode" pos="0.0868 0.217 0.79821" quat="0.968912422 0 0 0.247403959">
       <geom type="cylinder" pos="0 0 0.0308" size="0.0476 0.0112" quat="1 0 0 0" rgba="0.63 0.66 0.68 1" group="1" material="steel_finish" />
       <geom type="cylinder" pos="0 0 0.0098" size="0.0196 0.0098" quat="1 0 0 0" rgba="0.28 0.34 0.39 1" group="1" material="machined_finish" />
       <geom type="mesh" mesh="lower_electrode_rim_0" rgba="0.63 0.66 0.68 1" material="steel_finish" group="1" />
@@ -5155,11 +5155,11 @@
       <geom type="sphere" pos="-0.0112 0 0.0119" size="0.00252" quat="1 0 0 0" rgba="0.06 0.23 0.95 1" group="1" contype="0" conaffinity="0" density="0" />
       <geom type="cylinder" pos="0.0224 0 0.01862" size="0.00336 9.8e-05" quat="1 0 0 0" rgba="1 0.1 0.55 1" group="1" name="cal_marker_trigger_rod_01" contype="0" conaffinity="0" density="0" />
     </body>
-    <geom type="box" pos="-0.233489719 -0.0157403063 0.8183" size="0.0056 0.00392 0.0203" quat="0.64278761 0 0 0.766044443" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
-    <geom type="box" pos="-0.227168926 -0.0515873085 0.82075" size="0.0056 0.00392 0.02275" quat="0.64278761 0 0 0.766044443" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
-    <geom type="cylinder" pos="-0.220137398 -0.0503474606 0.8225" size="0.0028 0.0245" quat="1 0 0 0" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
-    <geom type="cylinder" pos="-0.234200453 -0.0528271565 0.8225" size="0.0028 0.0245" quat="1 0 0 0" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
-    <body name="trigger_rod_02_staging_cup" pos="-0.233489719 -0.0157403063 0.8386">
+    <geom type="box" pos="-0.155089719 -0.210340306 0.8183" size="0.0056 0.00392 0.0203" quat="0.64278761 0 0 0.766044443" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
+    <geom type="box" pos="-0.148768926 -0.246187309 0.82075" size="0.0056 0.00392 0.02275" quat="0.64278761 0 0 0.766044443" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
+    <geom type="cylinder" pos="-0.141737398 -0.244947461 0.8225" size="0.0028 0.0245" quat="1 0 0 0" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
+    <geom type="cylinder" pos="-0.155800453 -0.247427157 0.8225" size="0.0028 0.0245" quat="1 0 0 0" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
+    <body name="trigger_rod_02_staging_cup" pos="-0.155089719 -0.210340306 0.8386">
       <geom type="mesh" mesh="trigger_rod_02_staging_cup_lip_0" rgba="0.16 0.2 0.24 1" material="anodized_finish" group="1" />
       <geom type="mesh" mesh="trigger_rod_02_staging_cup_lip_1" rgba="0.16 0.2 0.24 1" material="anodized_finish" group="1" />
       <geom type="mesh" mesh="trigger_rod_02_staging_cup_lip_2" rgba="0.16 0.2 0.24 1" material="anodized_finish" group="1" />
@@ -5193,7 +5193,7 @@
       <geom type="mesh" mesh="trigger_rod_02_staging_cup_lip_30" rgba="0.16 0.2 0.24 1" material="anodized_finish" group="1" />
       <geom type="mesh" mesh="trigger_rod_02_staging_cup_lip_31" rgba="0.16 0.2 0.24 1" material="anodized_finish" group="1" />
     </body>
-    <body name="trigger_rod_02" pos="-0.2296 -0.0378 0.83881" quat="0.64278761 0 0 0.766044443">
+    <body name="trigger_rod_02" pos="-0.1512 -0.2324 0.83881" quat="0.64278761 0 0 0.766044443">
       <geom type="cylinder" pos="0 0 0.0084" size="0.0035 0.0196" quat="0.707106781 0 0.707106781 0" rgba="0.63 0.66 0.68 1" group="1" material="steel_finish" />
       <geom type="mesh" mesh="prop_nut" pos="-0.0042 0 0.0084" quat="0.707106781 0 0.707106781 0" rgba="0.28 0.34 0.39 1" material="machined_finish" group="1" />
       <geom type="sphere" pos="0.0224 0 0.0084" size="0.0084" quat="1 0 0 0" rgba="0.63 0.66 0.68 1" group="1" material="steel_finish" />
@@ -5201,11 +5201,11 @@
       <geom type="sphere" pos="-0.0112 0 0.0119" size="0.00252" quat="1 0 0 0" rgba="0.06 0.23 0.95 1" group="1" contype="0" conaffinity="0" density="0" />
       <geom type="cylinder" pos="0.0224 0 0.01862" size="0.00336 9.8e-05" quat="1 0 0 0" rgba="1 0.1 0.55 1" group="1" name="cal_marker_trigger_rod_02" contype="0" conaffinity="0" density="0" />
     </body>
-    <geom type="box" pos="0.227777634 0.0270401126 0.8218" size="0.0056 0.00392 0.0238" quat="0.99756405 0 0 0.0697564737" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
-    <geom type="box" pos="0.169549872 0.0188567342 0.8211" size="0.0056 0.00392 0.0231" quat="0.99756405 0 0 0.0697564737" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
-    <geom type="cylinder" pos="0.171030674 0.00832028199 0.8246" size="0.0028 0.0266" quat="1 0 0 0" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
-    <geom type="cylinder" pos="0.16806907 0.0293931865 0.8246" size="0.0028 0.0266" quat="1 0 0 0" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
-    <body name="gas_fitting_01" pos="0.1848 0.021 0.83881" quat="0.99756405 0 0 0.0697564737">
+    <geom type="box" pos="0.432177634 -0.198359887 0.8218" size="0.0056 0.00392 0.0238" quat="0.99756405 0 0 0.0697564737" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
+    <geom type="box" pos="0.373949872 -0.206543266 0.8211" size="0.0056 0.00392 0.0231" quat="0.99756405 0 0 0.0697564737" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
+    <geom type="cylinder" pos="0.375430674 -0.217079718 0.8246" size="0.0028 0.0266" quat="1 0 0 0" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
+    <geom type="cylinder" pos="0.37246907 -0.196006814 0.8246" size="0.0028 0.0266" quat="1 0 0 0" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
+    <body name="gas_fitting_01" pos="0.3892 -0.2044 0.83881" quat="0.99756405 0 0 0.0697564737">
       <geom type="cylinder" pos="-0.0112 0 0.0126" size="0.007 0.0126" quat="0.707106781 0 0.707106781 0" rgba="0.63 0.66 0.68 1" group="1" material="steel_finish" />
       <geom type="mesh" mesh="gas_fitting_01_fitting_lead" rgba="0.63 0.66 0.68 1" material="steel_finish" group="1" />
       <geom type="mesh" mesh="prop_fitting" pos="0.0084 0 0.0126" quat="0.707106781 0 0.707106781 0" rgba="0.28 0.34 0.39 1" material="machined_finish" group="1" />
@@ -5213,11 +5213,11 @@
       <geom type="box" pos="0.0434 0 0.0154" size="0.0077 0.01092 0.0084" quat="1 0 0 0" rgba="0.28 0.34 0.39 1" group="1" friction="1.6 0.03 0.002" material="machined_finish" />
       <geom type="cylinder" pos="0.0434 0 0.02422" size="0.00336 9.8e-05" quat="1 0 0 0" rgba="1 0.1 0.55 1" group="1" name="cal_marker_gas_fitting_01" contype="0" conaffinity="0" density="0" />
     </body>
-    <geom type="box" pos="-0.23363485 0.0620174408 0.8218" size="0.0056 0.00392 0.0238" quat="-0.0436193874 0 0 0.999048222" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
-    <geom type="box" pos="-0.175058602 0.0671421984 0.8211" size="0.0056 0.00392 0.0231" quat="-0.0436193874 0 0 0.999048222" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
-    <geom type="cylinder" pos="-0.175985939 0.07774171 0.8246" size="0.0028 0.0266" quat="1 0 0 0" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
-    <geom type="cylinder" pos="-0.174131265 0.0565426869 0.8246" size="0.0028 0.0266" quat="1 0 0 0" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
-    <body name="gas_fitting_02" pos="-0.1904 0.0658 0.83881" quat="-0.0436193874 0 0 0.999048222">
+    <geom type="box" pos="-0.14963485 0.217417441 0.8218" size="0.0056 0.00392 0.0238" quat="-0.0436193874 0 0 0.999048222" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
+    <geom type="box" pos="-0.0910586016 0.222542198 0.8211" size="0.0056 0.00392 0.0231" quat="-0.0436193874 0 0 0.999048222" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
+    <geom type="cylinder" pos="-0.0919859388 0.23314171 0.8246" size="0.0028 0.0266" quat="1 0 0 0" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
+    <geom type="cylinder" pos="-0.0901312645 0.211942687 0.8246" size="0.0028 0.0266" quat="1 0 0 0" rgba="0.16 0.2 0.24 1" group="1" material="anodized_finish" />
+    <body name="gas_fitting_02" pos="-0.1064 0.2212 0.83881" quat="-0.0436193874 0 0 0.999048222">
       <geom type="cylinder" pos="-0.0112 0 0.0126" size="0.007 0.0126" quat="0.707106781 0 0.707106781 0" rgba="0.63 0.66 0.68 1" group="1" material="steel_finish" />
       <geom type="mesh" mesh="gas_fitting_02_fitting_lead" rgba="0.63 0.66 0.68 1" material="steel_finish" group="1" />
       <geom type="mesh" mesh="prop_fitting" pos="0.0084 0 0.0126" quat="0.707106781 0 0.707106781 0" rgba="0.28 0.34 0.39 1" material="machined_finish" group="1" />

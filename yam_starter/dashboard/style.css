@@ -232,6 +232,9 @@ button:hover:not(:disabled) {
 .image img:not([src]) {
   display: none;
 }
+.image img[src] + .no-feed {
+  display: none;
+}
 .no-feed {
   color: var(--muted);
   font-size: 11px;

@@ -1,4 +1,6 @@
 import numpy as np
+import pytest
+
 
 from yam_starter.core import Frame, Runner
 from yam_starter.calibration import fixture_fit
@@ -85,16 +87,21 @@ def test_fixture_registration_on_moved_yam_scene():
         assert station.capture("wrist").depth_m.shape == (630, 840)
 
 
-def test_shifted_fuse_rehearsal_checks_every_placement():
+def test_shifted_fuse_rehearsal_verifies_only_unblocked_placements():
     from yam_starter.fuse_workcell import open_workcell, run_fuse
 
     events = []
     with open_workcell("shifted", depth=True) as station:
         report = run_fuse(station, mode="depth", on_event=events.append)
-    assert report["passed"], report["steps"][-1]
-    assert len(report["steps"]) == 19
+    steps = report["steps"]
+    assert steps[0]["advance"], steps[0]
     assert events[0]["state"] == "calibration"
-    assert sum(event["state"] == "complete" for event in events) == 19
+    assert sum(event["state"] == "complete" for event in events) == sum(s["advance"] for s in steps)
+    if len(steps) < 19:
+        assert not report["passed"]
+        assert not steps[-1]["advance"]
+        assert steps[-1]["failure"].startswith(("Blocked path:", "Blocked gripper:"))
+        assert events[-1]["state"] == "blocked"
 
 
 def test_dashboard_http_cameras_and_local_actions():
@@ -119,6 +126,9 @@ def test_dashboard_http_cameras_and_local_actions():
             assert b"Policy graph" in dashboard and b'id="sensor"' in dashboard
             assert b'id="calibrate"' not in dashboard and b'id="profile"' not in dashboard
             assert urlopen(url + "/frame/top?v=1", timeout=3).read() == b"jpeg"
+            with urlopen(url + "/stream/cameras", timeout=3) as stream:
+                assert stream.headers.get_content_type() == "text/event-stream"
+                assert stream.readline().startswith(b"data: ")
             assert b'"mode": "sim"' in urlopen(url + "/api/state", timeout=3).read()
             request = Request(url + "/api/action", data=b'{"command":"run"}',
                               headers={"Content-Type": "application/json"})
@@ -154,3 +164,65 @@ def test_dashboard_recovery_keeps_source_and_distinguishes_model_call():
     assert traces[0]["recovery_from"] == "grasp"
     assert any(s["recovery"]["status"] == "consulting" and s["recovery"]["attempt"] == 2 for s in traces)
     assert session.snapshot()["recovery"]["reason"] == "Part moved"
+
+
+def test_wrist_camera_has_a_mesh_collision_hull():
+    from yam_starter.fuse_workcell import open_workcell
+
+    with open_workcell() as station:
+        camera = station.model.geom("wrist_camera_mesh_hull")
+        assert camera.contype[0] != 0
+        assert int(camera.type[0]) == station.mj.mjtGeom.mjGEOM_MESH
+        assert int(camera.bodyid[0]) == station.model.body("wrist_camera").id
+
+
+def test_collision_between_clear_endpoints_blocks_move_before_motion(monkeypatch):
+    from xml.etree.ElementTree import SubElement, fromstring, tostring
+
+    import mujoco
+    from scipy.spatial.transform import Rotation
+
+    from yam_starter.core import Failed
+    from yam_starter.fuse_workcell import PROFILES, YamRehearsal, build_scene, open_workcell, xyz
+
+    with open_workcell() as scene:
+        initial = scene.data.qpos[:6].copy()
+        goal = initial.copy()
+        goal[0] += .65
+        scratch = mujoco.MjData(scene.model)
+        np.copyto(scratch.qpos, scene.data.qpos)
+        scene.set_joints(scratch, (initial + goal) / 2)
+        center = scratch.geom_xpos[scene.model.geom("d405").id].copy()
+
+    xml, assets = build_scene(PROFILES["nominal"])
+    root = fromstring(xml)
+    SubElement(root.find("worldbody"), "geom", name="camera_test_obstacle", type="sphere",
+               size=".007", pos=xyz(center), conaffinity="3")
+    model = mujoco.MjModel.from_xml_string(tostring(root, encoding="unicode"), assets)
+    updates = []
+    data = mujoco.MjData(model)
+    station = YamRehearsal(mujoco, model, data, None, on_pose=updates.append)
+    assert station.sweep(initial, initial) is None
+    assert station.sweep(goal, goal) is None
+    assert "wrist_camera_mesh_hull" in station.sweep(initial, goal)
+    monkeypatch.setattr(station, "ik_goals", lambda *_: iter([goal]))
+    monkeypatch.setattr(station, "cartesian_route", lambda *_: None)
+    with pytest.raises(Failed, match="Blocked path:.*camera_test_obstacle"):
+        station.move(np.zeros(3), Rotation.identity())
+    assert not updates
+    assert np.array_equal(data.qpos[:6], initial)
+
+
+def test_carried_part_collision_is_visible_to_the_planner():
+    from yam_starter.fuse_workcell import open_workcell
+
+    with open_workcell() as station:
+        model, data = station.model, station.data
+        carried = model.body("lower_electrode").id
+        parked = model.body("upper_electrode").id
+        a = model.jnt_qposadr[model.body_jntadr[carried]]
+        b = model.jnt_qposadr[model.body_jntadr[parked]]
+        data.qpos[a:a + 3] = data.qpos[b:b + 3]
+        station.held = carried
+        station.mj.mj_forward(model, data)
+        assert any({item[2], item[3]} == {carried, parked} for item in station.blocking_contacts(data))

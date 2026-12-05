@@ -11,8 +11,7 @@ const names = {
   disconnected: "Disconnected",
   calibrating: "Preparing",
 };
-let lastFrame = null,
-  updateError = "",
+let updateError = "",
   readVersion = 0,
   pending = false;
 
@@ -94,20 +93,24 @@ function view(state) {
       .querySelector(".current")
       ?.scrollIntoView({ block: "nearest" });
   }
-  if (lastFrame !== state.frame) {
-    for (const role of ["top", "wrist"]) {
-      const image = get(role);
-      if (state.frame) image.src = `/frame/${role}?v=${state.frame}`;
-      else image.removeAttribute("src");
-      get(`${role}-state`).textContent = state.frame
-        ? state.sensor === "depth"
-          ? "RGB + depth input"
-          : "RGB input"
-        : "Awaiting feed";
-    }
-    lastFrame = state.frame;
+  for (const role of ["top", "wrist"]) {
+    get(`${role}-state`).textContent = state.frame
+      ? state.sensor === "depth"
+        ? "RGB + depth input"
+        : "RGB input"
+      : "Awaiting feed";
   }
 }
+
+const cameras = new EventSource("/stream/cameras");
+cameras.onmessage = ({ data }) => {
+  const frames = JSON.parse(data);
+  for (const role of ["top", "wrist"]) {
+    const image = get(role);
+    if (frames[role]) image.src = `data:image/jpeg;base64,${frames[role]}`;
+    else image.removeAttribute("src");
+  }
+};
 const stages = ["locate", "grasp", "align", "mate", "release", "verify"];
 const actions = {
   retry_grasp: "Retry grasp",

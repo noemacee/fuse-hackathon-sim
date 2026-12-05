@@ -5,11 +5,11 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 from time import perf_counter
-from xml.etree.ElementTree import SubElement, parse, tostring
+from xml.etree.ElementTree import Element, SubElement, parse, tostring
 
 import cv2
 import numpy as np
-from scipy.spatial.transform import Rotation
+from scipy.spatial.transform import Rotation, Slerp
 
 from .calibration import fixture_fit, image_to_plane
 from .core import Failed, Frame, Marker, Pose, depth_position, triangulate
@@ -72,9 +72,16 @@ def build_scene(profile):
     arm = workcell.find("body")
     arm.set("pos", xyz(BASE))
     arm.set("quat", xyz(yaw(np.pi / 2).as_quat(scalar_first=True)))
-    workcell.extend(fixture_root.find("worldbody"))
+    fixture_world = fixture_root.find("worldbody")
+    for part in recipe():
+        body = fixture_world.find(f"./body[@name='{part['name']}']")
+        body.insert(0, Element("freejoint", name=f"{part['name']}_free"))
+    workcell.extend(fixture_world)
+    for geom in fixture_world.iter("geom"):
+        if geom.get("conaffinity", "1") != "0":
+            geom.set("conaffinity", str(int(geom.get("conaffinity", "1")) | 2))
     SubElement(workcell, "geom", name="yam_riser", type="box", size=".049 .045 .110",
-               pos=xyz(BASE - .110 * UP), rgba=".17 .23 .27 1")
+               pos=xyz(BASE - .110 * UP), rgba=".17 .23 .27 1", conaffinity="3")
     for name in ("practice_fixture", "practice_electrode_seat"):
         fixture = workcell.find(f"./body[@name='{name}']")
         current = np.fromstring(fixture.get("pos"), sep=" ")
@@ -92,7 +99,21 @@ def build_scene(profile):
     pos = np.array((0., 0., TABLE + .99)) + profile.top_offset
     SubElement(workcell, "camera", name="top", pos=xyz(pos),
                xyaxes=camera_axes(pos, (0., 0., TABLE)), fovy="56")
-    wrist = arm.find(".//camera[@name='wrist_cam']")
+    # Use convex visual-mesh envelopes against the workspace as well as the
+    # manufacturer's primitive contact shapes for the mechanism itself.
+    for body in (arm, *arm.findall(".//body")):
+        if body.get("name") not in {"arm", *(f"link_{i}" for i in range(1, 7))}:
+            continue
+        for index, mesh in enumerate(body.findall("./geom[@class='visual']")):
+            if "mesh" not in mesh.attrib:
+                continue
+            attrs = {key: mesh.attrib[key] for key in ("mesh", "pos", "quat") if key in mesh.attrib}
+            SubElement(body, "geom", **attrs, name=f"{body.get('name')}_hull_{index}", type="mesh",
+                       contype="2", conaffinity="0", group="4", rgba="0 0 0 0", density="0")
+    camera_body = arm.find(".//body[@name='wrist_camera']")
+    SubElement(camera_body, "geom", name="wrist_camera_mesh_hull", type="mesh", mesh="d405_wrist_linear_4310",
+               contype="2", conaffinity="0", group="4", rgba="0 0 0 0", density="0")
+    wrist = camera_body.find("camera")
     wrist.attrib.update(name="wrist", fovy=str(profile.wrist_fovy))
     for key in ("focal", "resolution", "sensorsize"):
         wrist.attrib.pop(key, None)
@@ -154,10 +175,21 @@ class YamRehearsal:
         self.site = model.site("grasp_site").id
         self.ranges = model.jnt_range[:6].copy()
         self.scratch = mj.MjData(model)
+        self.collision_scratch = mj.MjData(model)
+        base = model.body("arm").id
+        self.robot_bodies = {base}
+        for body in range(base + 1, model.nbody):
+            if int(model.body_parentid[body]) in self.robot_bodies:
+                self.robot_bodies.add(body)
+        self.fingertip_geoms = {
+            geom for geom in range(model.ngeom)
+            if model.geom(geom).name.startswith(("left_pad", "right_pad", "left_tip_bevel", "right_tip_bevel"))
+        }
         self.data.qpos[:6] = (0., 1.047, 1.047, 0., 0., 0.)
         self.data.qpos[6:8] = .045
         self.held = None
         self.part_offset = None
+        self.grasp_opening = .045
         self.mj.mj_forward(model, data)
 
     def tool_down(self, point, offset=0.):
@@ -167,6 +199,9 @@ class YamRehearsal:
 
     def capture(self, role):
         return mujoco_frame(self.model, self.data, self.renderer, role, depth=self.depth)
+
+    def preview_rgb(self, role):
+        return mujoco_frame(self.model, self.data, self.renderer, role)
 
     def observe(self):
         return self.capture("top"), self.capture("wrist")
@@ -184,7 +219,8 @@ class YamRehearsal:
         q = np.asarray(seed).copy()
         for _ in range(100):
             data.qpos[:6] = q
-            mj.mj_forward(model, data)
+            mj.mj_kinematics(model, data)
+            mj.mj_comPos(model, data)
             rotation_error = Rotation.from_matrix(target @ data.site_xmat[self.site].reshape(3, 3).T).as_rotvec()
             offset = position - data.site_xpos[self.site]
             if np.linalg.norm(offset) < .0014 and np.linalg.norm(rotation_error) < .045:
@@ -197,47 +233,149 @@ class YamRehearsal:
                         self.ranges[:, 0], self.ranges[:, 1])
         return None
 
-    def find_ik(self, position, orientation, seed=None):
-        initial = self.data.qpos[:6] if seed is None else seed
-        for q in (initial, (0, 1.1, 1.1, 0, 0, 0), (0, 1.9, 1.7, 0, 0, 0), (0, 2.8, 2.4, 0, 0, 0),
-                  (-1.4, 1.2, 1.8, 0, .5, -1), (1.4, 1.2, 1.8, 0, -.5, 1)):
-            goal = self.solve(position, orientation, q)
-            if goal is not None:
-                return goal
+    def ik_goals(self, position, orientation):
+        tried = []
+        for seed in (self.data.qpos[:6], (0, 1.1, 1.1, 0, 0, 0), (0, 1.9, 1.7, 0, 0, 0),
+                     (0, 2.8, 2.4, 0, 0, 0), (-1.4, 1.2, 1.8, 0, .5, -1), (1.4, 1.2, 1.8, 0, -.5, 1)):
+            goal = self.solve(position, orientation, seed)
+            if goal is not None and all(np.linalg.norm(goal - other) > .08 for other in tried):
+                tried.append(goal)
+                yield goal
+
+    def find_ik(self, position, orientation):
+        return next(self.ik_goals(position, orientation), None)
+
+    def set_joints(self, data, joints):
+        data.qpos[:6] = joints
+        if self.held is not None:
+            self.mj.mj_kinematics(self.model, data)
+            tcp = Rotation.from_matrix(data.site_xmat[self.site].reshape(3, 3))
+            local_position, local_rotation = self.part_offset
+            address = self.model.jnt_qposadr[self.model.body_jntadr[self.held]]
+            data.qpos[address:address + 3] = data.site_xpos[self.site] + tcp.apply(local_position)
+            data.qpos[address + 3:address + 7] = (tcp * local_rotation).as_quat(scalar_first=True)
+        self.mj.mj_forward(self.model, data)
+
+    def blocking_contacts(self, data, contacted_part=None):
+        for contact in data.contact[:data.ncon]:
+            if contact.dist >= -.0005:
+                continue
+            ga, gb = contact.geom
+            a, b = self.model.geom_bodyid[ga], self.model.geom_bodyid[gb]
+            if not (a in self.robot_bodies or b in self.robot_bodies or self.held in (a, b)):
+                continue
+            if contact.dist >= -.0015 and (
+                (ga in self.fingertip_geoms and b in (self.held, contacted_part))
+                or (gb in self.fingertip_geoms and a in (self.held, contacted_part))
+            ):
+                continue
+            yield int(ga), int(gb), int(a), int(b), float(contact.dist)
+
+    def collision_label(self, contact):
+        ga, gb, a, b, distance = contact
+        def label(geom, body):
+            return self.model.geom(geom).name or self.model.body(body).name or "workcell"
+        return f"{label(ga, a)} ↔ {label(gb, b)} ({-1000 * distance:.1f} mm overlap)"
+
+    def collision(self, data, contacted_part=None):
+        hit = next(self.blocking_contacts(data, contacted_part), None)
+        return None if hit is None else self.collision_label(hit)
+
+    @staticmethod
+    def joint_samples(start, goal):
+        count = max(6, int(np.ceil(np.max(np.abs(goal - start)) / .016)))
+        return np.linspace(start, goal, count + 1)
+
+    def sweep(self, start, goal, *, contacted_part=None):
+        data = self.collision_scratch
+        np.copyto(data.qpos, self.data.qpos)
+        for joints in self.joint_samples(start, goal):
+            self.set_joints(data, joints)
+            hit = self.collision(data, contacted_part)
+            if hit:
+                return hit
         return None
 
-    def move(self, position, orientation, *, pace=6):
+    def cartesian_route(self, initial, position, orientation, contacted_part):
+        tcp = self.read_pose()
+        start = np.asarray(tcp.xyz)
+        rotate = Slerp([0., 1.], Rotation.concatenate(
+            [Rotation.from_quat(tcp.wxyz, scalar_first=True), orientation]))
+        count = max(2, int(np.ceil(np.linalg.norm(position - start) / .018)))
+        route = []
+        q = initial
+        for progress in np.linspace(0., 1., count + 1)[1:]:
+            next_q = self.solve(start + progress * (position - start), rotate(progress), q)
+            if next_q is None or self.sweep(q, next_q, contacted_part=contacted_part):
+                return None
+            route.append(next_q)
+            q = next_q
+        return route
+
+    def move(self, position, orientation, *, pace=6, grasp_part=None):
         initial = self.data.qpos[:6].copy()
-        goal = self.find_ik(position, orientation, initial)
-        if goal is None:
+        part = self.model.body(grasp_part).id if grasp_part is not None else None
+        hit = None
+        route = None
+        for goal in self.ik_goals(position, orientation):
+            hit = self.sweep(initial, goal, contacted_part=part)
+            if not hit:
+                route = [goal]
+                break
+        if route is None and hit:
+            route = self.cartesian_route(initial, position, orientation, part)
+        if route is None:
+            if hit:
+                raise Failed(f"Blocked path: {hit}")
             raise Failed(f"YAM IK could not reach {np.round(position, 3).tolist()}")
-        for t in np.linspace(0., 1., pace + 1)[1:]:
-            smooth = t * t * (3. - 2. * t)
-            self.data.qpos[:6] = initial + smooth * (goal - initial)
-            self.mj.mj_forward(self.model, self.data)
-            if self.held is not None:
-                tcp = Rotation.from_matrix(self.data.site_xmat[self.site].reshape(3, 3))
-                local_position, local_rotation = self.part_offset
-                self.model.body_pos[self.held] = self.data.site_xpos[self.site] + tcp.apply(local_position)
-                self.model.body_quat[self.held] = (tcp * local_rotation).as_quat(scalar_first=True)
-                self.mj.mj_forward(self.model, self.data)
-            if self.on_pose is not None:
-                self.on_pose(self)
+        for goal in route:
+            checked = self.joint_samples(initial, goal)
+            for t in np.linspace(0., 1., max(2, int(np.ceil(pace / len(route)))) + 1)[1:]:
+                smooth = t * t * (3. - 2. * t)
+                self.set_joints(self.data, checked[round(smooth * (len(checked) - 1))])
+                if self.on_pose is not None:
+                    self.on_pose(self)
+            initial = goal
+
+    def set_jaws(self, target, part):
+        data = self.collision_scratch
+        np.copyto(data.qpos, self.data.qpos)
+        start = float(self.data.qpos[6])
+        safe = start
+        for opening in np.linspace(start, target, 41)[1:]:
+            data.qpos[6:8] = opening
+            self.mj.mj_forward(self.model, data)
+            hits = list(self.blocking_contacts(data, part))
+            if hits:
+                # The selected part may stop the pads during closure.
+                if target < start and all(
+                    (ga in self.fingertip_geoms and b == part)
+                    or (gb in self.fingertip_geoms and a == part)
+                    for ga, gb, a, b, _ in hits
+                ):
+                    break
+                raise Failed(f"Blocked gripper: {self.collision_label(hits[0])}")
+            safe = opening
+        self.data.qpos[6:8] = safe
+        self.mj.mj_forward(self.model, self.data)
 
     def grasp(self, name):
-        self.held = self.model.body(name).id
+        part = self.model.body(name).id
+        self.set_jaws(.005, part)
         tool = Rotation.from_matrix(self.data.site_xmat[self.site].reshape(3, 3))
-        object_rot = Rotation.from_quat(self.model.body_quat[self.held], scalar_first=True)
-        self.part_offset = (tool.inv().apply(self.model.body_pos[self.held] - self.data.site_xpos[self.site]),
+        object_rot = Rotation.from_quat(self.data.xquat[part], scalar_first=True)
+        self.part_offset = (tool.inv().apply(self.data.xpos[part] - self.data.site_xpos[self.site]),
                             tool.inv() * object_rot)
-        self.data.qpos[6:8] = .005
-        self.mj.mj_forward(self.model, self.data)
+        self.held = part
+
+    def prepare_grasp(self, opening):
+        self.set_jaws(opening, None)
+        self.grasp_opening = opening
 
     def release(self):
+        self.set_jaws(self.grasp_opening, self.held)
         self.held = None
         self.part_offset = None
-        self.data.qpos[6:8] = .045
-        self.mj.mj_forward(self.model, self.data)
 
     def calibrate(self):
         start = perf_counter()
@@ -326,7 +464,9 @@ def run_fuse(station, *, mode="rgb", on_event=None, advisor=None, limit=19):
             offset = np.array((0., 0., part["grasp_height"]))
             if part["kind"] in {"insulator", "midplane", "trigger", "fitting"}:
                 offset[0] = -local[0] if part["kind"] == "midplane" else local[0]
-                offset[2] = local[2] - .004
+                offset[2] = local[2] + .013
+            if part["kind"].startswith("electrode"):
+                offset[2] += .010
             pick = start + source_rot.apply(offset)
             target, angle = seat_target(part, fit)
             end_rot = yaw(angle)
@@ -348,8 +488,10 @@ def run_fuse(station, *, mode="rgb", on_event=None, advisor=None, limit=19):
                 raise Failed(f"no single-arm wrist orientation for the pickup and seat of {report['step']}")
 
             emit("grasp")
+            compact = part["kind"].startswith("rod") or part["kind"] in {"trigger", "fitting"}
+            station.prepare_grasp(.018 if compact else .045)
             station.move(pick_high, pick_rotation)
-            station.move(pick, pick_rotation)
+            station.move(pick, pick_rotation, grasp_part=part["name"])
             station.grasp(part["name"])
             station.move(pick_high, pick_rotation)
             emit("align")

@@ -11,13 +11,13 @@ from fuse_scene import PIECES, PRACTICE_STAGING, SCALE, TABLE_Z, geom, workcell_
 
 
 STAGING = {
-    "lower_electrode": (125, -127), "lower_insulator": (-205, -79),
+    "lower_electrode": (62, 155), "lower_insulator": (-205, -79),
     "midplane": (210, 86), "upper_insulator": (-200, 108), "upper_electrode": (180, -130),
     **{f"tie_rod_{i+1:02d}": (x, y) for i, (x, y) in enumerate(
         [(-246, -191), (-208, -191), (-170, -191), (-132, -227),
          (120, -208), (161, -208), (200, -208), (240, -208)])},
-    "trigger_rod_01": (140, -38), "trigger_rod_02": (-164, -27),
-    "gas_fitting_01": (132, 15), "gas_fitting_02": (-136, 47),
+    "trigger_rod_01": (140, -38), "trigger_rod_02": (-108, -166),
+    "gas_fitting_01": (278, -146), "gas_fitting_02": (-76, 158),
     "gas_fitting_03": (92, -123), "gas_fitting_04": (235, -60),
 }
 MARKERS = ((0, 0, 30.5), (59, 0, 41.4), (59, 0, 3.9), (59, 0, 41.4), (0, 0, 46.5),

@@ -1,12 +1,13 @@
 """Serve the local Fuse workcell dashboard and backend event stream."""
 
 import argparse
+from base64 import b64encode
 from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 from queue import Empty, Queue
-from threading import Event, Lock, Thread
+from threading import Condition, Event, Lock, Thread
 from time import monotonic
 
 import cv2
@@ -17,6 +18,7 @@ from .fuse_workcell import PROFILE_NAMES, as_calibration, open_workcell, recipe,
 from .recovery_agent import codex_advisor
 
 STATIC = Path(__file__).with_name("dashboard")
+SIM_VIEW_HZ = 16
 
 
 class Session:
@@ -26,6 +28,7 @@ class Session:
         self.gripper_open_m, self.gripper_closed_m = gripper_open_m, gripper_closed_m
         self.advisor = codex_advisor(model) if model else None
         self.lock, self.stop = Lock(), Event()
+        self.camera_changed = Condition(self.lock)
         self.jobs = Queue()
         self.frames = {}
         self.frame_index = 0
@@ -51,9 +54,11 @@ class Session:
             self.state.update(changes)
 
     def clear_frames(self):
-        with self.lock:
+        with self.camera_changed:
             self.frames = {}
             self.state["frame"] = 0
+            self.frame_index += 1
+            self.camera_changed.notify_all()
 
     def submit(self, payload):
         command = payload.get("command")
@@ -74,6 +79,8 @@ class Session:
                 state.update(mode=mode, calibration=None, completed=0, phase=None, step=None,
                              recovery=None, recovery_from=None, recovery_step=None, frame=0, message="", sensor="rgb")
                 self.frames = {}
+                self.frame_index += 1
+                self.camera_changed.notify_all()
             elif command == "setup":
                 profile = payload.get("profile", state["profile"])
                 sensor = payload.get("sensor", state["sensor"])
@@ -102,18 +109,20 @@ class Session:
         if not force and now - self.last_frame < .15:
             return
         latest = {}
+        capture = getattr(station, "preview_rgb", station.capture)
         for role in ("top", "wrist"):
-            frame = station.capture(role)
+            frame = capture(role)
             bgr = cv2.cvtColor(frame.rgb, cv2.COLOR_RGB2BGR)
             if bgr.shape[1] > 720:
                 bgr = cv2.resize(bgr, (720, round(bgr.shape[0] * 720 / bgr.shape[1])), interpolation=cv2.INTER_AREA)
             ok, encoded = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 84])
             if ok:
                 latest[role] = encoded.tobytes()
-        with self.lock:
+        with self.camera_changed:
             self.frames = latest
             self.frame_index += 1
             self.state["frame"] = self.frame_index
+            self.camera_changed.notify_all()
         self.last_frame = now
 
     def check_stop(self):
@@ -136,9 +145,14 @@ class Session:
         self.publish(station, force=event["state"] in {"verify", "complete", "blocked"})
 
     def sim_job(self, command, settings):
+        next_frame = monotonic()
+
         def on_pose(station):
+            nonlocal next_frame
+            self.stop.wait(max(0., next_frame - monotonic()))
             self.check_stop()
-            self.publish(station)
+            next_frame = monotonic() + 1 / SIM_VIEW_HZ
+            self.publish(station, force=True)
 
         with open_workcell(settings["profile"], depth=settings["sensor"] == "depth", on_pose=on_pose) as station:
             self.assign(can_run=True, steps=self.sim_steps(), station_kind="Kinematic rehearsal")
@@ -227,6 +241,32 @@ class Handler(BaseHTTPRequestHandler):
         origins = {f"http://{host}" for host in hosts}
         return self.headers.get("Host") in hosts and self.headers.get("Origin") in (None, *origins)
 
+    def stream_cameras(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        revision = -1
+        session = self.session
+        self.connection.settimeout(5)
+        try:
+            while True:
+                with session.camera_changed:
+                    changed = session.camera_changed.wait_for(
+                        lambda: revision != session.frame_index, timeout=4,
+                    )
+                    revision = session.frame_index
+                    frames = session.frames.copy() if changed else {}
+                if changed:
+                    event = {role: b64encode(frame).decode("ascii") for role, frame in frames.items()}
+                    payload = ("data: " + json.dumps(event) + "\n\n").encode()
+                else:
+                    payload = b": keepalive\n\n"
+                self.wfile.write(payload)
+                self.wfile.flush()
+        except OSError:
+            return
+
     def do_GET(self):
         if not self.local_request():
             self.emit_json({"error": "The workcell is local only."}, 403)
@@ -234,6 +274,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.partition("?")[0]
         if path == "/api/state":
             self.emit_json(self.session.snapshot())
+        elif path == "/stream/cameras":
+            self.stream_cameras()
         elif path in {"/frame/top", "/frame/wrist"}:
             with self.session.lock:
                 frame = self.session.frames.get(path.rsplit("/", 1)[-1])
