@@ -37,6 +37,18 @@ The trial starts with the stack fixtured and the rod already held. A simulated w
 
 `insertion_skills.py` provides alignment and guarded insertion against a pose source and an arm interface. `wrist_bore.py` fits the visible opening near the nominal location using RGB contours, so the baseline has no learned segmentation dependency. The trial shifts the fixture slightly from its nominal location and uses ground truth for scoring.
 
+### High and low alignment
+
+High alignment moves the tip to an 18 mm hover above the estimated bore. If the tip stalls on contact near the entrance, low alignment holds a shallow downward command and tries lateral offsets within a 3 mm radius. The search uses a fixed random seed for its starting direction. It resumes insertion when the tip advances into the opening and stops if the search is exhausted or the force limit is exceeded. Search settings apply to the simulation trial.
+
+```bash
+# Inject an offset and exercise recovery
+uv run python tie_rod_trial.py --bias-mm 2.8
+
+# Repeat with straight insertion only for comparison
+uv run python tie_rod_trial.py --bias-mm 2.8 --no-low-align
+```
+
 ### Check the hole before moving
 
 Each tie-rod step requests a specific fixture slot and size class. The ground-truth source checks the bore and fitted rods in the scene. The wrist source searches only near the requested slot and requires an opening of the expected projected size with a visible rim and a clear center. Optional depth can rule out a surface across the opening. An unconfirmed slot stops the step before alignment, so the skill never falls back to a neighboring hole.

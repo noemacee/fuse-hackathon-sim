@@ -38,6 +38,8 @@ MATERIALS = {
 }
 TIE_ANGLES = (32.5, 212.5, 302.5, 122.5, 347.5, 167.5, 77.5, 257.5)
 TIE_BORE_RADII = (4.7,) * 4 + (8.5,) * 4
+TIE_BORE_SEGMENTS = 16
+TIE_ROD_SHAFT_RADIUS = 3.5
 SIDE_ANGLES = (55, 100, 8, 185, 358, 178)
 BOSS_DEPTH = 8
 MATING_FRICTION = "0.12 0.003 0.0001"
@@ -195,7 +197,7 @@ def add_receiver(asset, body, kind, name):
     for angle, radius in zip(TIE_ANGLES, TIE_BORE_RADII):
         theta = angle * pi / 180
         # Nut-down pieces have to pass their wider head through the opening.
-        bore = Point(66 * cos(theta), 66 * sin(theta)).buffer(radius, quad_segs=4)
+        bore = Point(66 * cos(theta), 66 * sin(theta)).buffer(radius, quad_segs=TIE_BORE_SEGMENTS // 4)
         outline = outline.difference(bore)
 
     receiver_bore = Point(0, 0).buffer(50, quad_segs=10)
@@ -267,7 +269,7 @@ def add_piece(arena, name, kind, xy, yaw):
     elif kind.startswith("rod"):
         lower_nut = kind == "rod_down"
         offset = 7 if lower_nut else 0
-        geom(body, "cylinder", (3.5, 42), (0, 0, 42 + offset), STEEL)
+        geom(body, "cylinder", (TIE_ROD_SHAFT_RADIUS, 42), (0, 0, 42 + offset), STEEL)
         nut(body, (0, 0, 3.5 if lower_nut else 87.5))
     elif kind == "trigger":
         horizontal_cylinder(body, 2.5, 14, 0, 6, STEEL)

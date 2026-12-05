@@ -14,8 +14,13 @@ from robosuite.controllers import load_composite_controller_config
 
 from bore_selection import BoreSize, HoleObservation, HoleRequest, require_open_hole
 from fuse_demo import part_pose, seat
-from fuse_scene import PIECES, SCALE, TABLE_Z, TIE_BORE_RADII, FuseAssemblyPractice, vector
-from insertion_skills import BorePose, InsertionFailed, InsertSettings, PoseSource, run_insertion
+from fuse_scene import (
+    PIECES, SCALE, TABLE_Z, TIE_BORE_RADII, TIE_BORE_SEGMENTS, TIE_ROD_SHAFT_RADIUS,
+    FuseAssemblyPractice, vector,
+)
+from insertion_skills import (
+    BorePose, InsertionFailed, InsertSettings, LowAlignmentSettings, PoseSource, run_insertion,
+)
 from wrist_bore import WristFrame, estimate_bore
 
 
@@ -255,11 +260,23 @@ def verify_seated(arm: MujocoInsertionArm, actual: BorePose) -> tuple[float, flo
     displacement = actual.mouth - arm.rod_position()
     depth = float(displacement @ actual.outward)
     lateral = float(np.linalg.norm(displacement - depth * actual.outward))
-    if abs(depth - DEPTH) > 0.0015 or lateral > 0.0011:
+    bore_inradius = TIE_BORE_RADII[ROD_REQUEST.slot - 1] * np.cos(np.pi / TIE_BORE_SEGMENTS)
+    radial_clearance = (bore_inradius - TIE_ROD_SHAFT_RADIUS) * SCALE
+    if abs(depth - DEPTH) > 0.0015 or lateral > radial_clearance:
         raise RuntimeError(f"rod missed seat: depth={depth * 1000:.2f} mm, offset={lateral * 1000:.2f} mm")
     if arm.data.eq_active[arm.weld] or np.linalg.norm(arm.data.cvel[arm.rod]) > 0.015:
         raise RuntimeError("rod did not remain seated after release")
     return depth, lateral
+
+
+class OffsetPose:
+    def __init__(self, source: PoseSource, millimeters: float):
+        self.source = source
+        self.offset = np.array((millimeters / 1000, 0.0, 0.0))
+
+    def estimate(self) -> BorePose:
+        target = self.source.estimate()
+        return BorePose(target.mouth + self.offset, target.outward)
 
 
 def main():
@@ -267,6 +284,8 @@ def main():
     parser.add_argument("--pose", choices=("ground-truth", "wrist-rgb"), default="ground-truth")
     parser.add_argument("--depth", action="store_true", help="Let the wrist estimator refine the known plane with depth")
     parser.add_argument("--wrist-image", type=Path, help="Write the raw wrist frame and the selected bore")
+    parser.add_argument("--bias-mm", type=float, default=0.0, help="Add a lateral pose error for a simulated trial")
+    parser.add_argument("--no-low-align", action="store_true", help="Disable shallow-contact recovery for comparison")
     parser.add_argument(
         "--case", choices=("open", "fitted", "wrong-size"), default="open",
         help="Exercise the preflight with a clear bore, a fitted rod, or a size mismatch",
@@ -291,8 +310,16 @@ def main():
         if args.pose == "wrist-rgb":
             renderer = stack.enter_context(closing(mujoco.Renderer(arm.model, width=480, height=480)))
             source = WristBore(arm, request, renderer, args.depth, args.wrist_image)
+        if args.bias_mm:
+            source = OffsetPose(source, args.bias_mm)
+        low = None if args.no_low_align else LowAlignmentSettings()
+        settings = InsertSettings(depth=DEPTH, low_alignment=low)
+
+        def report_recenter(offset: np.ndarray) -> None:
+            print(f"low alignment recentered {1000 * np.linalg.norm(offset):.2f} mm", flush=True)
+
         try:
-            estimate, force = run_insertion(arm, source, InsertSettings(depth=DEPTH))
+            estimate, force = run_insertion(arm, source, settings, on_recenter=report_recenter)
         except InsertionFailed as error:
             if args.case == "open" or arm.data.time != 0:
                 raise

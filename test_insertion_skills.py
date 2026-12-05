@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from bore_selection import BoreSize, HoleObservation, HoleRequest, require_open_hole
-from insertion_skills import BorePose, InsertionFailed, InsertSettings, align, insert
+from insertion_skills import BorePose, InsertionFailed, InsertSettings, LowAlignmentSettings, align, align_low, insert
 from wrist_bore import WristFrame, estimate_bore
 
 
@@ -34,6 +34,41 @@ def test_insertion_stops_on_contact_limit():
     arm = IdealArm(force=20)
     with pytest.raises(InsertionFailed, match="force exceeded"):
         insert(arm, BorePose(np.zeros(3), np.array((0, 0, 1))), InsertSettings(depth=0.04))
+
+
+class ShallowJamArm(IdealArm):
+    def __init__(self):
+        super().__init__()
+        self.tip = np.array((0.0, 0.0, 0.018))
+        self.true_xy = np.array((-0.002, 0.0))
+        self.commands = []
+
+    def command_tip(self, position, outward):
+        self.commands.append(position.copy())
+        self.tip = position.copy()
+        if position[2] < 0 and np.linalg.norm(position[:2] - self.true_xy) > 0.0008:
+            self.tip[2] = 0
+            return 2.0
+        return 0.0
+
+
+def test_low_alignment_recovers_with_bounded_sideways_motion():
+    arm = ShallowJamArm()
+    search = LowAlignmentSettings()
+    settings = InsertSettings(depth=0.020, low_alignment=search)
+    corrections = []
+    assert insert(arm, BorePose(np.zeros(3), np.array((0, 0, 1))), settings, on_recenter=corrections.append) == 2
+    assert len(corrections) == 1
+    assert arm.tip[2] == pytest.approx(-settings.depth)
+    assert np.linalg.norm(arm.tip[:2] - arm.true_xy) <= 0.0008
+    assert max(np.linalg.norm(point[:2]) for point in arm.commands) <= search.radius + 1e-12
+
+
+def test_low_alignment_stops_on_force_limit():
+    arm = IdealArm(force=17)
+    search = LowAlignmentSettings()
+    with pytest.raises(InsertionFailed, match="low alignment force exceeded"):
+        align_low(arm, BorePose(np.zeros(3), np.array((0, 0, 1))), InsertSettings(depth=0.020), search)
 
 
 @pytest.mark.parametrize("use_depth", [False, True])
