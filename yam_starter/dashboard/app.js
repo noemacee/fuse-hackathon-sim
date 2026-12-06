@@ -3,6 +3,9 @@ const buttons = [...document.querySelectorAll("[data-mode]")];
 const names = {
   ready: "Ready",
   running: "Running",
+  pausing: "Pausing…",
+  paused: "Paused",
+  stopping: "Stopping…",
   loading: "Loading",
   complete: "Complete",
   blocked: "Blocked",
@@ -16,8 +19,9 @@ let updateError = "",
   pending = false;
 
 async function action(command, options = {}) {
-  if (pending) return;
-  pending = true;
+  const isStop = command === "stop";
+  if (pending && !isStop) return;
+  if (!isStop) pending = true;
   try {
     const response = await fetch("/api/action", {
       method: "POST",
@@ -30,7 +34,7 @@ async function action(command, options = {}) {
   } catch {
     showHint("Workcell server is unavailable.");
   } finally {
-    pending = false;
+    if (!isStop) pending = false;
   }
 }
 buttons.forEach((button) =>
@@ -38,19 +42,13 @@ buttons.forEach((button) =>
     action("mode", { mode: button.dataset.mode }),
   ),
 );
-get("sensor").addEventListener("change", (event) =>
-  action("setup", { sensor: event.target.value }),
-);
-get("scenario").addEventListener("change", (event) =>
-  action("setup", { scenario: event.target.value }),
-);
-get("contact-test").addEventListener("change", (event) =>
-  action("contact_test", { contact_test: event.target.value }),
-);
 get("speed").addEventListener("change", (event) =>
   action("speed", { speed: Number(event.target.value) }),
 );
 get("run").addEventListener("click", () => action("run"));
+get("pause").addEventListener("click", () => action(
+  get("pause").dataset.paused === "true" ? "resume" : "pause",
+));
 get("stop").addEventListener("click", () => action("stop"));
 
 function showHint(message) {
@@ -60,80 +58,29 @@ function showHint(message) {
 }
 
 function view(state) {
-  get("connection").classList.remove("off");
-  get("connection").lastElementChild.textContent = "Connected";
-  buttons.forEach((button) =>
-    button.setAttribute(
-      "aria-pressed",
-      String(button.dataset.mode === state.mode),
-    ),
-  );
-  const busy = ["running", "calibrating", "loading"].includes(state.status);
-  buttons.forEach((button) => (button.disabled = busy));
-  get("sensor").value = state.sensor;
-  get("scenario").value = state.scenario || "assembly";
-  get("scenario").hidden = state.mode === "real" || !state.supports_contact;
-  get("scenario").disabled = busy;
-  get("contact-test").hidden = get("scenario").hidden || state.scenario !== "contact";
-  get("contact-test").disabled = busy;
-  get("contact-test").value = state.contact_test;
-  get("speed").hidden = get("scenario").hidden;
+  const busy = ["running", "pausing", "paused", "stopping", "calibrating", "loading"].includes(state.status);
+  const active = ["running", "pausing", "paused"].includes(state.status);
+  const canPause = state.mode === "sim" && state.supports_contact;
+  const paused = state.status === "paused";
+  buttons.forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.mode === state.mode));
+    button.disabled = busy;
+  });
   get("speed").value = state.speed;
-  get("run").firstChild.textContent =
-    state.scenario === "contact" && state.mode === "sim"
-      ? "Run contact trial "
-      : state.mode === "sim" && state.supports_contact
-        ? "Run rehearsal "
-        : "Run assembly ";
+  get("speed").disabled = !canPause;
+  get("run").disabled = busy || !state.can_run;
+  get("pause").disabled = !canPause || !(paused || state.status === "running");
+  get("pause").dataset.paused = String(paused);
+  get("pause").textContent = paused ? "Resume" : "Pause";
+  get("stop").disabled = !active;
+  get("run-state").textContent = names[state.status] || state.status;
   const contact = state.last_contact;
   get("contact-detail").hidden = !contact;
   get("contact-detail").textContent = contact
     ? `Contact · ${contact.contact_body.replaceAll("_", " ")} · ${contact.peak_axial_n.toFixed(2)} N axial`
     : "";
-  get("sensor").disabled = busy;
-  get("run").disabled = busy || !state.can_run;
-  get("stop").disabled = state.status !== "running";
-  get("run-state").textContent = names[state.status] || state.status;
-  get("active-step").textContent = state.step || "Ready to run";
-  get("bar").max = state.steps.length || 19;
-  get("bar").value = state.completed;
-  get("progress").textContent =
-    `${state.completed} of ${state.steps.length || 19} steps verified`;
-  showHint(updateError || state.message || "");
-  get("workcell-kind").textContent = state.station_kind;
+  showHint(updateError || (state.status === "stopped" ? "" : state.message) || "");
   renderGraph(state);
-  const key = state.steps.join("|") + ";" + state.completed + ";" + state.step;
-  if (key !== get("ledger").dataset.key) {
-    const rows = state.steps.map((name, i) => {
-      const li = document.createElement("li");
-      const n = document.createElement("b"),
-        title = document.createElement("span"),
-        status = document.createElement("i");
-      n.textContent = String(i + 1).padStart(2, "0");
-      title.textContent = name;
-      if (i < state.completed) {
-        li.className = "done";
-        status.textContent = "Verified";
-      } else if (name === state.step) {
-        li.className = "current";
-        status.textContent = "Current";
-      }
-      li.append(n, title, status);
-      return li;
-    });
-    get("ledger").replaceChildren(...rows);
-    get("ledger").dataset.key = key;
-    get("ledger")
-      .querySelector(".current")
-      ?.scrollIntoView({ block: "nearest" });
-  }
-  for (const role of ["top", "wrist"]) {
-    get(`${role}-state`).textContent = state.frame
-      ? state.sensor === "depth"
-        ? "RGB + depth input"
-        : "RGB input"
-      : "Awaiting feed";
-  }
 }
 
 const cameras = new EventSource("/stream/cameras");
@@ -288,11 +235,14 @@ async function tick() {
   const current = ++readVersion;
   try {
     const response = await fetch("/api/state", { cache: "no-store" });
+    if (!response.ok) throw new Error("State unavailable");
     const state = await response.json();
     if (current === readVersion) view(state);
   } catch {
-    get("connection").classList.add("off");
-    get("connection").lastElementChild.textContent = "Disconnected";
+    if (current !== readVersion) return;
+    get("run-state").textContent = "Disconnected";
+    for (const id of ["run", "pause", "stop", "speed"]) get(id).disabled = true;
+    buttons.forEach((button) => (button.disabled = true));
   }
 }
 setInterval(tick, 350);

@@ -3,94 +3,61 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Fuse Workcell</title>
+    <title>YAM Dashboard</title>
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/app.js"></script>
   </head>
   <body>
     <div class="workcell">
-      <header class="masthead">
-        <div class="identity">
-          <span class="brand-mark" aria-hidden="true"
-            ><i></i><i></i><i></i></span
-          ><span>Fuse Workcell</span>
-        </div>
+      <header class="toolbar">
         <div class="mode" role="group" aria-label="Workcell mode">
-          <button type="button" data-mode="sim" aria-pressed="true">
-            Simulation
-          </button>
-          <button type="button" data-mode="real" aria-pressed="false">
-            Real arm
-          </button>
+          <button type="button" data-mode="sim" aria-pressed="true">Sim</button>
+          <button type="button" data-mode="real" aria-pressed="false">Real</button>
         </div>
-        <div id="connection" class="connection">
-          <b></b><span>Connecting</span>
+        <div class="run-actions" role="group" aria-label="Run controls">
+          <button type="button" id="run" class="primary" disabled>Start</button>
+          <button type="button" id="pause" disabled>Pause</button>
+          <button type="button" id="stop" disabled>Stop</button>
+          <label class="speed-control">
+            Speed
+            <select id="speed" title="Simulation speed" disabled>
+              <option value="0.25">¼×</option>
+              <option value="0.5" selected>½×</option>
+              <option value="1">1×</option>
+            </select>
+          </label>
         </div>
       </header>
       <main>
-        <header class="run-header">
-          <div>
-            <h1>Assembly</h1>
-            <p id="workcell-kind">Single-arm YAM</p>
-          </div>
-          <div class="run-actions">
-            <select id="scenario" aria-label="Simulation scenario">
-              <option value="assembly">Kinematic rehearsal</option>
-              <option value="contact" selected>Contact recovery</option>
-            </select>
-            <select id="contact-test" aria-label="Contact test" title="Simulated insertion disturbance">
-              <option value="fine_alignment" selected>Fine alignment · 2.2 mm</option>
-              <option value="y_alignment">Y miss · 2.2 mm</option>
-              <option value="diagonal_alignment">Diagonal miss · 3 mm</option>
-              <option value="jam_recovery">Jam recovery · 8 mm</option>
-            </select>
-            <select id="speed" aria-label="Simulation speed" title="Simulation speed">
-              <option value="0.25">¼× speed</option>
-              <option value="0.5" selected>½× speed</option>
-              <option value="1">1× speed</option>
-            </select>
-            <button type="button" id="stop" disabled>Stop after motion</button>
-            <button type="button" id="run" class="primary">
-              Run contact trial <span aria-hidden="true">▸</span>
-            </button>
-          </div>
-        </header>
         <div id="hint" class="hint" role="status" hidden></div>
         <div class="workspace">
           <section class="station" aria-labelledby="cameras-title">
             <div class="section-head">
               <h2 id="cameras-title">Camera feeds</h2>
-              <label class="sensor-control">
-                <span>Perception</span>
-                <select id="sensor">
-                  <option value="rgb">RGB only</option>
-                  <option value="depth">RGB + depth</option>
-                </select>
-              </label>
             </div>
             <div class="feeds">
               <figure>
                 <div class="image">
                   <img
                     id="top"
-                    alt="Top-down view of the Fuse assembly workcell"
+                    alt="Top camera view"
                   />
                   <p class="no-feed">Top camera unavailable</p>
                 </div>
                 <figcaption>
-                  <b>Top camera</b><span id="top-state">Awaiting feed</span>
+                  Top camera
                 </figcaption>
               </figure>
               <figure>
                 <div class="image">
                   <img
                     id="wrist"
-                    alt="Wrist camera view of the active part and fixture"
+                    alt="Wrist camera view"
                   />
                   <p class="no-feed">Wrist camera unavailable</p>
                 </div>
                 <figcaption>
-                  <b>Wrist camera</b><span id="wrist-state">Awaiting feed</span>
+                  Wrist camera
                 </figcaption>
               </figure>
             </div>
@@ -98,19 +65,7 @@
           <section class="policy" aria-labelledby="policy-title">
             <div class="section-head">
               <h2 id="policy-title">Policy graph</h2>
-              <span class="run-status" id="run-state">Idle</span>
-            </div>
-            <div class="step-current">
-              <div>
-                <strong id="active-step">Ready to run</strong
-                ><span id="progress">0 of 19 steps verified</span>
-              </div>
-              <progress
-                id="bar"
-                max="19"
-                value="0"
-                aria-label="Assembly progress"
-              ></progress>
+              <span class="run-status" id="run-state" role="status">Connecting</span>
             </div>
             <div
               id="graph"
@@ -255,12 +210,6 @@
               hidden
               aria-live="polite"
             ></div>
-            <section class="ledger" aria-label="Assembly sequence">
-              <details open>
-                <summary>Assembly sequence</summary>
-                <ol id="ledger"></ol>
-              </details>
-            </section>
           </section>
         </div>
       </main>

@@ -136,9 +136,10 @@ def test_dashboard_http_cameras_and_local_actions():
         url = f"http://127.0.0.1:{server.server_port}"
         try:
             dashboard = urlopen(url + "/", timeout=3).read()
-            assert b"Policy graph" in dashboard and b'id="sensor"' in dashboard
-            assert b'id="speed"' in dashboard and b'id="contact-test"' in dashboard
-            assert b'id="calibrate"' not in dashboard and b'id="profile"' not in dashboard
+            assert b"Policy graph" in dashboard and b"Camera feeds" in dashboard
+            assert all(f'id="{name}"'.encode() in dashboard for name in ("run", "pause", "stop", "speed"))
+            assert b'data-mode="sim"' in dashboard and b'data-mode="real"' in dashboard
+            assert all(f'id="{name}"'.encode() not in dashboard for name in ("sensor", "scenario", "contact-test", "ledger"))
             assert urlopen(url + "/frame/top?v=1", timeout=3).read() == b"jpeg"
             with urlopen(url + "/stream/cameras", timeout=3) as stream:
                 assert stream.headers.get_content_type() == "text/event-stream"
@@ -164,6 +165,43 @@ def test_dashboard_http_cameras_and_local_actions():
         finally:
             server.shutdown()
             thread.join(timeout=3)
+
+
+def test_dashboard_pauses_at_boundary_and_stop_wakes_paused_run():
+    from threading import Event, Thread
+
+    from yam_starter.console import Session
+
+    session = Session()
+    session.submit({"command": "run"})
+    for command in ("resume", "stop"):
+        session.submit({"command": "pause"})
+        done = Event()
+        interrupted = Event()
+
+        def motion_boundary():
+            try:
+                session.wait_for_simulation()
+            except InterruptedError:
+                interrupted.set()
+            finally:
+                done.set()
+
+        worker = Thread(target=motion_boundary, daemon=True)
+        worker.start()
+        try:
+            with session.motion_changed:
+                assert session.motion_changed.wait_for(lambda: session.state["status"] == "paused", timeout=2)
+            assert not done.is_set()
+            session.submit({"command": command})
+            assert done.wait(2)
+            assert interrupted.is_set() == (command == "stop")
+        finally:
+            with session.motion_changed:
+                if worker.is_alive():
+                    session.stop.set()
+                    session.motion_changed.notify_all()
+            worker.join(timeout=2)
 
 
 def test_dashboard_recovery_keeps_source_and_distinguishes_model_call():

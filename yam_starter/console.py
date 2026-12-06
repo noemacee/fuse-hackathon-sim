@@ -33,26 +33,28 @@ CONTACT_TEST_OFFSETS = {
 
 class Session:
     def __init__(self, real=None, *, sim=None, allow_hardware=False, model=None, gripper_open_m=.06,
-                 gripper_closed_m=0., contact_jams=1, recovery_effort=None, recovery_keychain=False):
+                 gripper_closed_m=0., contact_jams=1, recovery_effort=None, recovery_keychain=False,
+                 scenario="contact", contact_test="fine_alignment"):
         self.real, self.sim, self.allow_hardware = real, sim, allow_hardware
         self.gripper_open_m, self.gripper_closed_m = gripper_open_m, gripper_closed_m
         self.advisor = codex_advisor(model, effort=recovery_effort, keychain=recovery_keychain) if model else None
         self.contact_jams = contact_jams
         self.lock, self.stop = Lock(), Event()
         self.camera_changed = Condition(self.lock)
+        self.motion_changed = Condition(self.lock)
         self.jobs = Queue()
         self.frames = {}
         self.frame_index = 0
         self.state = {
             "mode": "sim", "profile": "nominal", "sensor": "rgb", "status": "ready",
-            "can_run": True, "steps": ["Tie Rod 01"] if sim is None else self.sim_steps(),
+            "can_run": True, "steps": ["Tie Rod 01"] if sim is None and scenario == "contact" else self.sim_steps(),
             "completed": 0, "phase": None, "step": None,
             "frame": 0, "calibration": None, "recovery": None, "message": "", "advisor": model,
             "recovery_from": None, "recovery_step": None,
             "station_kind": "Actuator-driven pickup and insertion" if sim is None else "Simulator adapter",
-            "scenario": "contact" if sim is None else "assembly", "last_contact": None, "alignment": None,
+            "scenario": scenario if sim is None else "assembly", "last_contact": None, "alignment": None,
             "pickup": None,
-            "contact_test": "fine_alignment",
+            "contact_test": contact_test,
             "supports_contact": sim is None,
             "speed": 0.5,
         }
@@ -89,13 +91,23 @@ class Session:
                     raise ValueError("Speed control uses the built-in simulator.")
                 state["speed"] = speed
                 return
+            if command in {"pause", "resume"}:
+                if state["mode"] != "sim" or self.sim is not None:
+                    raise ValueError("Pause uses the built-in simulator.")
+                expected = "running" if command == "pause" else "paused"
+                if state["status"] != expected:
+                    raise ValueError(f"The simulation must be {expected} to {command}.")
+                state["status"] = "pausing" if command == "pause" else "running"
+                self.motion_changed.notify_all()
+                return
             if command == "stop":
-                if state["status"] != "running":
+                if state["status"] not in {"running", "pausing", "paused"}:
                     raise ValueError("The policy is idle.")
                 self.stop.set()
-                state["message"] = "Stop requested. The arm will stop at the next motion boundary."
+                state["status"] = "stopping"
+                self.motion_changed.notify_all()
                 return
-            if state["status"] in {"running", "calibrating", "loading"}:
+            if state["status"] in {"running", "pausing", "paused", "stopping", "calibrating", "loading"}:
                 raise ValueError("A workcell operation is already in progress.")
             if command == "contact_test":
                 test = payload.get("contact_test")
@@ -168,6 +180,15 @@ class Session:
         if self.stop.is_set():
             raise InterruptedError("Stopped at a motion boundary.")
 
+    def wait_for_simulation(self):
+        with self.motion_changed:
+            self.check_stop()
+            if self.state["status"] == "pausing":
+                self.state["status"] = "paused"
+                self.motion_changed.notify_all()
+            self.motion_changed.wait_for(lambda: self.state["status"] != "paused" or self.stop.is_set())
+            self.check_stop()
+
     def phase(self, station, event):
         self.check_stop()
         if event["state"] == "contact":
@@ -206,8 +227,9 @@ class Session:
             nonlocal next_frame
             self.stop.wait(max(0., next_frame - monotonic()))
             self.check_stop()
-            next_frame = monotonic() + 1 / (SIM_VIEW_HZ * self.snapshot()["speed"])
             self.publish(station, force=True)
+            self.wait_for_simulation()
+            next_frame = monotonic() + 1 / (SIM_VIEW_HZ * self.snapshot()["speed"])
 
         contact = settings["scenario"] == "contact"
         opener = open_contact_trial if contact else open_workcell
@@ -228,7 +250,9 @@ class Session:
                         run = partial(run_contact_trial, jams=1, rim_offset=CONTACT_TEST_OFFSETS[test],
                                       alignment_recipe=alignment)
                 self.publish(station, force=True)
+                self.wait_for_simulation()
                 report = run(station, mode=settings["sensor"], advisor=self.advisor, on_event=partial(self.phase, station))
+                self.check_stop()
                 self.assign(status="complete" if report["passed"] else "blocked")
             elif command == "calibrate":
                 fit, seconds = station.calibrate()
@@ -258,6 +282,9 @@ class Session:
                                     escalation_after=2, on_event=partial(self.phase, station),
                                     gripper_open_m=self.gripper_open_m, gripper_closed_m=self.gripper_closed_m)
                     result = runner.run(steps)
+                    if self.stop.is_set():
+                        self.assign(status="stopped", phase=None)
+                        return
                     self.assign(status="complete" if result["passed"] else "blocked")
                 elif command == "calibrate":
                     calibrate = getattr(station, "calibrate", None)
@@ -392,6 +419,8 @@ def main(argv=None):
     parser.add_argument("--gripper-open-mm", type=float, default=60.)
     parser.add_argument("--gripper-closed-mm", type=float, default=0.)
     parser.add_argument("--contact-jams", type=int, choices=(0, 1, 2), default=1)
+    parser.add_argument("--scenario", choices=("contact", "assembly"), default="contact")
+    parser.add_argument("--contact-test", choices=(*CONTACT_TEST_OFFSETS, "jam_recovery"), default="fine_alignment")
     parser.add_argument("--recovery-model", help="Codex model id, for example gpt-6.2-astra")
     parser.add_argument("--recovery-effort", choices=("low", "medium", "high"))
     parser.add_argument("--recovery-keychain", action="store_true", help="Use the macOS Keychain recovery API key")
@@ -403,10 +432,10 @@ def main(argv=None):
                       allow_hardware=args.allow_hardware_motion, model=args.recovery_model,
                       gripper_open_m=args.gripper_open_mm / 1000, gripper_closed_m=args.gripper_closed_mm / 1000,
                       contact_jams=args.contact_jams, recovery_effort=args.recovery_effort,
-                      recovery_keychain=args.recovery_keychain)
+                      recovery_keychain=args.recovery_keychain, scenario=args.scenario, contact_test=args.contact_test)
     with ThreadingHTTPServer(("127.0.0.1", args.port), partial(Handler, session)) as server:
         Thread(target=server.serve_forever, daemon=True).start()
-        print(f"Fuse Workcell at http://127.0.0.1:{server.server_port}", flush=True)
+        print(f"YAM dashboard at http://127.0.0.1:{server.server_port}", flush=True)
         session.process("preview")
         try:
             while True:
