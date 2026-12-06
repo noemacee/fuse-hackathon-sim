@@ -2,6 +2,58 @@
 
 The first milestone is one repeatable real placement. Work in RGB and start with the standard grip, guarded descent, and post-release seating check. The repo includes a saved MuJoCo recovery. The precision contact runner still needs an adapter for the event API.
 
+## First 30 minutes on the robot machine
+
+- [ ] **0–10 min · Robot owner** gets SSH, the repo, and Python dependencies working. **Task owner** reads the scoring rules and picks one placement with a visible success condition.
+- [ ] **10–20 min · Robot owner** identifies the top and wrist feeds, reads the measured TCP pose, and checks available jaw and contact signals using the organizer's interface. **Task owner** records the part, grasp feature, destination, and evidence of a fully seated part.
+- [ ] **20–30 min · Together** confirm which view is top and which is wrist, check the native stop controls with the organizer, and identify one clear inspection pose. Save a stationary image from each camera and its measured TCP pose. If robot access is still missing, the task owner can rehearse the placement in the supplied MuJoCo scene while the robot owner continues bring-up.
+
+From your laptop, enter the organizer's SSH target in `user@host` form. This opens the robot-machine shell and forwards its dashboard to local port 18765.
+
+~~~sh
+printf 'Robot SSH target (user@host): '
+read -r ROBOT_SSH
+ssh -o ExitOnForwardFailure=yes -L 18765:127.0.0.1:18765 "$ROBOT_SSH"
+~~~
+
+In that SSH shell, use your approved GitHub credentials if the private repo prompts for access.
+
+~~~sh
+cd "$HOME"
+if [ ! -d fuse-hackathon-sim/.git ]; then
+  git clone --branch yam-event https://github.com/noemacee/fuse-hackathon-sim.git
+fi
+cd fuse-hackathon-sim
+git switch yam-event
+git pull --ff-only origin yam-event
+git rev-parse --short HEAD
+
+if ! command -v uv >/dev/null 2>&1; then
+  python3 -m venv "$HOME/.venvs/yam-bootstrap" &&
+    "$HOME/.venvs/yam-bootstrap/bin/python" -m pip install uv &&
+    export PATH="$HOME/.venvs/yam-bootstrap/bin:$PATH"
+fi
+uv sync --locked --group sim
+uv run --offline --locked --group sim python -c 'import cv2, mujoco; print("OpenCV", cv2.__version__, "MuJoCo", mujoco.__version__)'
+~~~
+
+If the event supplies a compatible [station factory](../README.md#connect-the-event-setup), enter its importable `module:factory` name. The event's native API, camera assignments, and real station factory are inputs to this bring-up. Press Enter to use the built-in simulator while you locate or wire the adapter.
+
+~~~sh
+printf 'Real station factory (module:factory, or Enter for sim): '
+read -r EVENT_REAL
+if [ -n "$EVENT_REAL" ]; then
+  uv run --offline --locked --group sim python -m yam_starter --backend "$EVENT_REAL" --observe-only --sensor rgb &&
+    uv run --offline --locked --group sim python -m yam_starter.console --real "$EVENT_REAL" --port 18765
+else
+  uv run --offline --locked --group sim python -m yam_starter.console --port 18765
+fi
+~~~
+
+On your laptop, open <http://127.0.0.1:18765/>. With the real factory, the probe should report `observe_only` and two image shapes. Select **Real** in the dashboard to verify both feeds. Use the organizer's native interface for any supervised jog or gripper test.
+
+**Rest of the event.** Aim for one real pickup, lift check, insertion, and RGB-verified seat by minute 90. Repeat that placement before chaining others. Reserve the last 30 minutes to freeze the setup and rehearse the demo.
+
 ## 1. Rehearse from this copy
 
 Run from the project root. The baseline and saved recovery run locally with no model call.
