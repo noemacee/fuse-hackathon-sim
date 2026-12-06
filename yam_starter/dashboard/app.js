@@ -28,7 +28,7 @@ async function action(command, options = {}) {
     updateError = result.error || "";
     await tick();
   } catch {
-    get("hint").textContent = "Workcell server is unavailable.";
+    showHint("Workcell server is unavailable.");
   } finally {
     pending = false;
   }
@@ -44,8 +44,20 @@ get("sensor").addEventListener("change", (event) =>
 get("scenario").addEventListener("change", (event) =>
   action("setup", { scenario: event.target.value }),
 );
+get("contact-test").addEventListener("change", (event) =>
+  action("contact_test", { contact_test: event.target.value }),
+);
+get("speed").addEventListener("change", (event) =>
+  action("speed", { speed: Number(event.target.value) }),
+);
 get("run").addEventListener("click", () => action("run"));
 get("stop").addEventListener("click", () => action("stop"));
+
+function showHint(message) {
+  const hint = get("hint");
+  hint.textContent = message;
+  hint.hidden = !message;
+}
 
 function view(state) {
   get("connection").classList.remove("off");
@@ -62,14 +74,21 @@ function view(state) {
   get("scenario").value = state.scenario || "assembly";
   get("scenario").hidden = state.mode === "real" || !state.supports_contact;
   get("scenario").disabled = busy;
+  get("contact-test").hidden = get("scenario").hidden || state.scenario !== "contact";
+  get("contact-test").disabled = busy;
+  get("contact-test").value = state.contact_test;
+  get("speed").hidden = get("scenario").hidden;
+  get("speed").value = state.speed;
   get("run").firstChild.textContent =
     state.scenario === "contact" && state.mode === "sim"
       ? "Run contact trial "
-      : "Run assembly ";
+      : state.mode === "sim" && state.supports_contact
+        ? "Run rehearsal "
+        : "Run assembly ";
   const contact = state.last_contact;
   get("contact-detail").hidden = !contact;
   get("contact-detail").textContent = contact
-    ? `Contact · ${contact.contact_body.replaceAll("_", " ")} · ${contact.peak_normal_n.toFixed(2)} N`
+    ? `Contact · ${contact.contact_body.replaceAll("_", " ")} · ${contact.peak_axial_n.toFixed(2)} N axial`
     : "";
   get("sensor").disabled = busy;
   get("run").disabled = busy || !state.can_run;
@@ -80,7 +99,7 @@ function view(state) {
   get("bar").value = state.completed;
   get("progress").textContent =
     `${state.completed} of ${state.steps.length || 19} steps verified`;
-  get("hint").textContent = updateError || state.message || "";
+  showHint(updateError || state.message || "");
   get("workcell-kind").textContent = state.station_kind;
   renderGraph(state);
   const key = state.steps.join("|") + ";" + state.completed + ";" + state.step;
@@ -126,10 +145,12 @@ cameras.onmessage = ({ data }) => {
     else image.removeAttribute("src");
   }
 };
-const stages = ["locate", "grasp", "align", "mate", "release", "verify"];
+const rehearsalStages = ["locate", "grasp", "align", "mate", "release", "verify"];
+const contactStages = ["locate", "grasp", "align", "low_align", "mate", "release", "verify"];
 const actions = {
   retry_grasp: "Retry grasp",
   withdraw_and_retry: "Withdraw and retry",
+  compose_skill: "Composed recovery",
   rescan: "Rescan",
   stop: "Stop",
 };
@@ -141,6 +162,39 @@ const failureLabels = {
 };
 
 function renderGraph(state) {
+  const contact = state.mode === "sim" && state.scenario === "contact" && state.supports_contact;
+  const stages = contact ? contactStages : rehearsalStages;
+  const graph = get("graph");
+  const height = 20 + 60 * stages.length;
+  graph.style.height = `${height}px`;
+  graph.querySelector("svg").setAttribute("viewBox", `0 0 500 ${height}`);
+  graph.querySelector('[data-wire="normal"]').setAttribute("d", stages.slice(1).map((_, i) =>
+    `M118 ${60 * (i + 1)} V${60 * (i + 1) + 18}`,
+  ).join(" "));
+  get("high-align-label").textContent = contact ? "High alignment" : "Align";
+  get("high-align-detail").hidden = !contact;
+  const graspDetail = get("grasp-detail");
+  const pickup = state.pickup;
+  const wristTurn = Math.abs(pickup?.wrist_turn_deg ?? 0).toFixed(1);
+  graspDetail.hidden = !contact;
+  graspDetail.textContent = {
+    observing: "Reading hex flats",
+    approaching: "Approaching with jaws open",
+    turning: `Turning wrist ${wristTurn}° to flats`,
+    gripping: "Descending to grip",
+    verified: `${wristTurn}° turn · grip verified`,
+  }[pickup?.status] || "Align to hex flats";
+  const alignment = state.alignment;
+  get("low-align-detail").textContent = {
+    probing: alignment?.offset_mm?.some(Boolean) ? "Retrying bore entry" : "Probing bore",
+    unloading: "Contact detected · backing off",
+    rechecking: "Reobserving bore and rod",
+    searching: alignment?.offset_mm ? `Shifting ${alignment.offset_mm.join(", ")} mm` : "Lateral correction",
+    spiraling: `Spiral search · ${(alignment?.axial_n ?? 0).toFixed(2)} N`,
+    spiral_entry: "Spiral found the bore",
+    engaged: alignment?.entry_travel_mm ? `Spiral entry · ${alignment.entry_travel_mm.toFixed(1)} mm down` : "Bore entered",
+    blocked: "Entry blocked",
+  }[alignment?.status] || "Force-guided entry";
   const trace = state.recovery;
   const currentTrace = !!trace && state.step === state.recovery_step;
   const source = stages.includes(state.recovery_from)
@@ -153,9 +207,11 @@ function renderGraph(state) {
   const active = consulting ? "model" : phase;
   const viaModel = trace?.via === "model";
   const action = trace?.action;
-  for (const node of get("graph").querySelectorAll(".node")) {
+  for (const node of graph.querySelectorAll(".node")) {
     const id = node.dataset.phase;
     const index = stages.indexOf(id);
+    if (index >= 0) node.style.setProperty("--row", index);
+    if (id === "low_align") node.hidden = !contact;
     node.classList.toggle(
       "active",
       id === active || (id === "decision" && deciding && !!action),
@@ -183,7 +239,7 @@ function renderGraph(state) {
   );
   get("retry-wire").setAttribute(
     "d",
-    `M369 312 V362 Q369 370 356 370 H24 Q14 370 14 359 V${sourceY + 10} Q14 ${sourceY} 36 ${sourceY}`,
+    `M369 312 V${height - 18} Q369 ${height - 10} 356 ${height - 10} H24 Q14 ${height - 10} 14 ${height - 21} V${sourceY + 10} Q14 ${sourceY} 36 ${sourceY}`,
   );
   for (const [wire, isActive] of Object.entries({
     failure: !!trace,
@@ -204,8 +260,12 @@ function renderGraph(state) {
     ? "Consulting…"
     : state.advisor || "Off";
   get("model-node-label").title = state.advisor || "";
+  const skill = trace?.skill;
   get("decision-label").textContent = actions[action] || "Retry or stop";
-  get("decision-detail").textContent = action
+  get("decision-label").title = skill?.steps.map((step) => step.replaceAll("_", " ")).join(" → ") || "";
+  get("decision-detail").textContent = skill
+    ? (trace.seating_verified ? "RGB verified" : skill.name.replaceAll("_", " "))
+    : action
     ? viaModel
       ? "AI decision"
       : "Local recovery"
@@ -216,9 +276,8 @@ function renderGraph(state) {
         currentTrace
           ? state.recovery_step
           : `Last recovery: ${state.recovery_step}`,
-        consulting
-          ? `Waiting for ${state.advisor || "the model"}`
-          : trace.reason,
+        consulting ? `Waiting for ${state.advisor || "the model"}` : trace.reason,
+        deciding && { withdrawing: "Withdrawing along the rod axis", rechecking: "Rechecking bore with RGB" }[alignment?.status],
       ]
         .filter(Boolean)
         .join(" · ")

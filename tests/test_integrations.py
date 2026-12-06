@@ -53,6 +53,21 @@ def test_advisor_sends_rgb_and_parses_schema(monkeypatch):
     assert decision["action"] == "rescan"
 
 
+def test_recovery_skill_rejects_missing_checks_and_unknown_operations():
+    from yam_starter.contact_trial import CONTACT_RECOVERY_OPERATIONS, STANDARD_WITHDRAWAL
+    from yam_starter.recovery_agent import valid_recovery_skill
+
+    def allowed(steps):
+        return valid_recovery_skill({"name": "New recovery", "steps": steps},
+                                    CONTACT_RECOVERY_OPERATIONS, STANDARD_WITHDRAWAL)
+
+    assert allowed(["withdraw_axially", "verify_held_rod_rgb", "verify_open_bore_rgb", "return_to_approach"])
+    assert not allowed(STANDARD_WITHDRAWAL)
+    assert not allowed(["verify_held_rod_rgb", *STANDARD_WITHDRAWAL])
+    assert not allowed(["withdraw_axially", "open_jaws", "verify_open_bore_rgb", "return_to_approach"])
+    assert not allowed(["withdraw_axially", "verify_held_rod_rgb", "return_to_approach"])
+
+
 def test_usb_rgb_conversion_and_pose_during_capture(monkeypatch):
     from test_runner import K, Station
 

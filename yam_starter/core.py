@@ -88,11 +88,16 @@ def find_marker(frame: Frame, marker: Marker) -> np.ndarray | None:
 
 
 def triangulate(frames, marker, *, max_ray_gap=.004, min_sine=.12):
+    frames = tuple(frames)
+    pixels = [find_marker(frame, marker) for frame in frames]
+    if any(pixel is None for pixel in pixels):
+        return None
+    return triangulate_pixels(frames, pixels, max_ray_gap=max_ray_gap, min_sine=min_sine)
+
+
+def triangulate_pixels(frames, pixels, *, max_ray_gap=.004, min_sine=.12):
     origins, rays = [], []
-    for frame in frames:
-        pixel = find_marker(frame, marker)
-        if pixel is None:
-            return None
+    for frame, pixel in zip(frames, pixels, strict=True):
         camera_ray = np.linalg.solve(frame.intrinsics, np.r_[pixel, 1.])
         ray = frame.world_from_camera[:3, :3] @ camera_ray
         rays.append(ray / np.linalg.norm(ray))
@@ -109,9 +114,14 @@ def triangulate(frames, marker, *, max_ray_gap=.004, min_sine=.12):
 
 
 def depth_position(frames, marker, max_disagreement=.012):
+    frames = tuple(frames)
+    pixels = [find_marker(frame, marker) for frame in frames]
+    return depth_at_pixels(frames, pixels, max_disagreement)
+
+
+def depth_at_pixels(frames, pixels, max_disagreement=.012):
     estimates = []
-    for frame in frames:
-        pixel = find_marker(frame, marker)
+    for frame, pixel in zip(frames, pixels, strict=True):
         if pixel is None or frame.depth_m is None:
             continue
         col, row = np.rint(pixel).astype(int)
@@ -267,12 +277,12 @@ class Runner:
         report["skills"][f"grasp{suffix}"] = result
         return result["route"]
 
-    def recovery(self, report, cause, actions, frames):
+    def recovery(self, report, cause, actions, frames, *, skill_spec=None, advisor_source="model"):
         counts = report.setdefault("failure_counts", {})
         count = counts[cause] = counts.get(cause, 0) + 1
         menu = tuple(actions)
         use_model = self.advisor is not None and count >= self.escalation_after
-        trace = {"cause": cause, "attempt": count, "via": "model" if use_model else "local"}
+        trace = {"cause": cause, "attempt": count, "via": advisor_source if use_model else "local"}
         report["recovery"] = {**trace, "status": "consulting" if use_model else "evaluating"}
         self.emit(report, "recovery")
         decision = {"action": menu[1], "reason": "configured recovery"} if len(menu) > 1 else {"action": "stop"}
@@ -284,13 +294,24 @@ class Runner:
                 }
                 if "contact" in report:
                     evidence["contact"] = report["contact"]
+                if skill_spec:
+                    evidence["skill_spec"] = skill_spec
                 decision = self.advisor(evidence, frames)
             except Exception as exc:
                 decision = {"action": "stop", "reason": f"advisor error: {type(exc).__name__}"}
         if not isinstance(decision, dict) or decision.get("action") not in menu:
             decision = {"action": "stop", "reason": "unavailable action"}
+        skill = {}
+        if decision["action"] == "compose_skill":
+            from .recovery_agent import valid_recovery_skill
+
+            proposal = decision.get("skill")
+            if skill_spec and valid_recovery_skill(proposal, skill_spec["operations"], skill_spec["required_order"]):
+                skill = {"skill": proposal}
+            else:
+                decision = {"action": "stop", "reason": "invalid composed recovery skill"}
         report["recovery"] = {**trace, "status": "decided", "action": decision["action"],
-                              "reason": str(decision.get("reason", ""))[:400]}
+                              "reason": str(decision.get("reason", ""))[:400], **skill}
         self.emit(report, "recovery")
         return decision["action"]
 

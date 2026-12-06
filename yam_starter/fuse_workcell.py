@@ -13,6 +13,7 @@ from scipy.spatial.transform import Rotation, Slerp
 
 from .calibration import fixture_fit, image_to_plane
 from .core import Failed, Frame, Marker, Pose, depth_position, triangulate
+from .hex_rgb import observe_round_tip
 from .rgb_station import mujoco_frame
 
 ASSETS = Path(__file__).with_name("assets")
@@ -22,8 +23,10 @@ UP = np.array((0., 0., 1.))
 DOWN = Rotation.from_euler("x", np.pi)
 PART_MARKER = Marker((144, 100, 115), (178, 255, 255), 4)
 LARGE_ROD_MARKER = Marker((72, 100, 115), (92, 255, 255), 4)
-LANDMARK = Marker((22, 155, 150), (40, 255, 255), 6)
-CORNERS = np.array([[-.157, -.158], [.179, -.105], [.157, .158], [-.157, .158]])
+REHEARSAL_LANDMARK = Marker((22, 155, 150), (40, 255, 255), 6)
+REHEARSAL_CORNERS = np.array([[-.157, -.158], [.179, -.105], [.157, .158], [-.157, .158]])
+FIXTURE_FASTENERS = np.array([[x, y, .815528] for x in (-.1358, .1358) for y in (-.1358, .1358)])
+FIXTURE_FASTENER_RADIUS = .0105
 PROFILE_NAMES = ("nominal", "shifted")
 
 
@@ -57,7 +60,7 @@ def camera_axes(position, target):
     return xyz(np.r_[right, np.cross(back, right)])
 
 
-def build_scene(profile):
+def build_yam_template():
     arm_dir = ASSETS / "yam4310"
     root = parse(arm_dir / "yam_linear_4310.xml").getroot()
     root.remove(root.find("keyframe"))
@@ -66,22 +69,35 @@ def build_scene(profile):
     for element in root.findall("./asset/mesh"):
         path = element.get("file")
         meshes[path] = (arm_dir / "assets" / path).read_bytes()
-    fixture_root = parse(ASSETS / "fuse_geometry.xml").getroot()
-    root.find("asset").extend(fixture_root.find("asset"))
     workcell = root.find("worldbody")
     arm = workcell.find("body")
     arm.set("pos", xyz(BASE))
     arm.set("quat", xyz(yaw(np.pi / 2).as_quat(scalar_first=True)))
+    return root, meshes
+
+
+def add_yam_riser(workcell):
+    SubElement(workcell, "geom", name="yam_riser", type="box", size=".049 .045 .110",
+               pos=xyz(BASE - .110 * UP), rgba=".17 .23 .27 1", conaffinity="3")
+
+
+def build_scene(profile, *, rehearsal_markers=False):
+    root, meshes = build_yam_template()
+    fixture_root = parse(ASSETS / "fuse_geometry.xml").getroot()
+    root.find("asset").extend(fixture_root.find("asset"))
+    workcell = root.find("worldbody")
     fixture_world = fixture_root.find("worldbody")
     for part in recipe():
         body = fixture_world.find(f"./body[@name='{part['name']}']")
         body.insert(0, Element("freejoint", name=f"{part['name']}_free"))
+        if not rehearsal_markers:
+            for marker in body.findall(f"./geom[@name='cal_marker_{part['name']}']"):
+                body.remove(marker)
     workcell.extend(fixture_world)
     for geom in fixture_world.iter("geom"):
         if geom.get("conaffinity", "1") != "0":
             geom.set("conaffinity", str(int(geom.get("conaffinity", "1")) | 2))
-    SubElement(workcell, "geom", name="yam_riser", type="box", size=".049 .045 .110",
-               pos=xyz(BASE - .110 * UP), rgba=".17 .23 .27 1", conaffinity="3")
+    add_yam_riser(workcell)
     for name in ("practice_fixture", "practice_electrode_seat"):
         fixture = workcell.find(f"./body[@name='{name}']")
         current = np.fromstring(fixture.get("pos"), sep=" ")
@@ -90,12 +106,21 @@ def build_scene(profile):
     rotation = yaw(np.deg2rad(profile.yaw_deg))
     for geom in workcell.findall("./geom"):
         position = np.fromstring(geom.get("pos", "0 0 0"), sep=" ")
-        if np.linalg.norm(position[:2]) < .15 and TABLE < position[2] < TABLE + .04:
+        fastener = np.allclose(np.abs(position[:2]), np.abs(FIXTURE_FASTENERS[0, :2]))
+        if (np.linalg.norm(position[:2]) < .15 or fastener) and TABLE < position[2] < TABLE + .04:
             geom.set("pos", xyz(rotation.apply(position) + [*profile.xy, 0.]))
-    for xy in CORNERS:
-        pos = rotation.apply([*xy, TABLE + .002]) + [*profile.xy, 0.]
-        SubElement(workcell, "geom", type="cylinder", size=".005 .0007", pos=xyz(pos),
-                   rgba=".98 .89 .025 1", contype="0", conaffinity="0")
+    if rehearsal_markers:
+        for index, xy in enumerate(REHEARSAL_CORNERS):
+            pos = rotation.apply([*xy, TABLE + .002]) + [*profile.xy, 0.]
+            SubElement(workcell, "geom", name=f"cal_marker_corner_{index}", type="cylinder",
+                       size=".005 .0007", pos=xyz(pos), rgba=".98 .89 .025 1", contype="0", conaffinity="0")
+    add_yam_cameras_and_collision(root, profile)
+    return tostring(root, encoding="unicode"), meshes
+
+
+def add_yam_cameras_and_collision(root, profile):
+    workcell = root.find("worldbody")
+    arm = workcell.find("./body[@name='arm']")
     pos = np.array((0., 0., TABLE + .99)) + profile.top_offset
     SubElement(workcell, "camera", name="top", pos=xyz(pos),
                xyaxes=camera_axes(pos, (0., 0., TABLE)), fovy="56")
@@ -119,8 +144,8 @@ def build_scene(profile):
         wrist.attrib.pop(key, None)
     visual = SubElement(root, "visual")
     SubElement(visual, "global", offwidth="960", offheight="720")
+    SubElement(visual, "map", znear=".001")
     SubElement(visual, "quality", shadowsize="2048")
-    return tostring(root, encoding="unicode"), meshes
 
 
 def project(frame, point):
@@ -129,6 +154,11 @@ def project(frame, point):
     if local[2] <= 0:
         return None
     return (frame.intrinsics @ (local / local[2]))[:2]
+
+
+def locate_fixture_circle(frame, prior, radius_m):
+    coarse = observe_round_tip(frame, prior, radius_m=radius_m, bright_face=True, search_m=.026, grid_step_m=.001)
+    return observe_round_tip(frame, coarse.center, radius_m=radius_m, bright_face=True, search_m=.0015).center
 
 
 def nearby(frame, marker, point, radius):
@@ -211,7 +241,7 @@ class YamRehearsal:
         rotation = Rotation.from_matrix(self.data.site_xmat[self.site].reshape(3, 3))
         return Pose(tuple(position), tuple(rotation.as_quat(scalar_first=True)))
 
-    def solve(self, position, orientation, seed):
+    def solve(self, position, orientation, seed, *, position_tolerance=.0014):
         mj, model, data = self.mj, self.model, self.scratch
         target = orientation.as_matrix()
         jp = np.zeros((3, model.nv))
@@ -223,7 +253,7 @@ class YamRehearsal:
             mj.mj_comPos(model, data)
             rotation_error = Rotation.from_matrix(target @ data.site_xmat[self.site].reshape(3, 3).T).as_rotvec()
             offset = position - data.site_xpos[self.site]
-            if np.linalg.norm(offset) < .0014 and np.linalg.norm(rotation_error) < .045:
+            if np.linalg.norm(offset) < position_tolerance and np.linalg.norm(rotation_error) < .045:
                 return q
             mj.mj_jacSite(model, data, jp, jr, self.site)
             jac = np.vstack((jp[:, :6], .13 * jr[:, :6]))
@@ -329,10 +359,12 @@ class YamRehearsal:
                 raise Failed(f"Blocked path: {hit}")
             raise Failed(f"YAM IK could not reach {np.round(position, 3).tolist()}")
         for goal in route:
-            checked = self.joint_samples(initial, goal)
-            for t in np.linspace(0., 1., max(2, int(np.ceil(pace / len(route)))) + 1)[1:]:
+            count = max(2, int(np.ceil(pace / len(route))))
+            if self.on_pose is not None:
+                count = max(count, int(np.ceil(1.5 * np.max(np.abs(goal - initial)) / .045)))
+            for t in np.linspace(0., 1., count + 1)[1:]:
                 smooth = t * t * (3. - 2. * t)
-                self.set_joints(self.data, checked[round(smooth * (len(checked) - 1))])
+                self.set_joints(self.data, initial + smooth * (goal - initial))
                 if self.on_pose is not None:
                     self.on_pose(self)
             initial = goal
@@ -380,17 +412,15 @@ class YamRehearsal:
     def calibrate(self):
         start = perf_counter()
         top = self.capture("top")
-        measured = []
-        for xy in CORNERS:
-            hit = nearby(top, LANDMARK, np.r_[xy, TABLE + .0027], 30)
-            if hit is None:
-                measured.append(None)
-                continue
-            measured.append(image_to_plane(top, hit, TABLE + .0027)[:2])
-        visible = [i for i, point in enumerate(measured) if point is not None]
-        if len(visible) < 3:
+        reference, measured = [], []
+        for xy in REHEARSAL_CORNERS:
+            hit = nearby(top, REHEARSAL_LANDMARK, np.r_[xy, TABLE + .0027], 30)
+            if hit is not None:
+                reference.append(xy)
+                measured.append(image_to_plane(top, hit, TABLE + .0027)[:2])
+        if len(measured) < 3:
             raise Failed("fixture calibration needs three visible landmarks")
-        fit = fixture_fit(CORNERS[visible], [measured[i] for i in visible])
+        fit = fixture_fit(reference, measured)
         if fit.rms_m > .004:
             raise Failed("fixture landmark fit exceeds 4 mm")
         return fit, perf_counter() - start
@@ -400,7 +430,7 @@ class YamRehearsal:
 def open_workcell(profile="nominal", *, depth=False, on_pose=None):
     import mujoco
 
-    xml, assets = build_scene(PROFILES[profile])
+    xml, assets = build_scene(PROFILES[profile], rehearsal_markers=True)
     model = mujoco.MjModel.from_xml_string(xml, assets)
     data = mujoco.MjData(model)
     with mujoco.Renderer(model, width=840, height=630) as renderer:
@@ -475,6 +505,8 @@ def run_fuse(station, *, mode="rgb", on_event=None, advisor=None, limit=19):
             outward = None if outward is None else yaw(fit.yaw_rad).apply(outward)
             preseat = seat + (.047 * UP if outward is None else .039 * outward)
             height = max(pick[2], preseat[2], TABLE + .16) + .03
+            if part["kind"].startswith("rod"):
+                height = max(height, TABLE + .17 + offset[2])
             pick_high = np.r_[pick[:2], height]
             target_high = np.r_[preseat[:2], height]
             for turn in (0, -15, 15, -30, 30, -45, 45, -60, 60, -90, 90, 120, -120, 180):

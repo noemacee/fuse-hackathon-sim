@@ -35,12 +35,23 @@
           </div>
           <div class="run-actions">
             <select id="scenario" aria-label="Simulation scenario">
-              <option value="assembly">Assembly</option>
-              <option value="contact">Contact recovery</option>
+              <option value="assembly">Kinematic rehearsal</option>
+              <option value="contact" selected>Contact recovery</option>
+            </select>
+            <select id="contact-test" aria-label="Contact test" title="Simulated insertion disturbance">
+              <option value="fine_alignment" selected>Fine alignment · 2.2 mm</option>
+              <option value="y_alignment">Y miss · 2.2 mm</option>
+              <option value="diagonal_alignment">Diagonal miss · 3 mm</option>
+              <option value="jam_recovery">Jam recovery · 8 mm</option>
+            </select>
+            <select id="speed" aria-label="Simulation speed" title="Simulation speed">
+              <option value="0.25">¼× speed</option>
+              <option value="0.5" selected>½× speed</option>
+              <option value="1">1× speed</option>
             </select>
             <button type="button" id="stop" disabled>Stop after motion</button>
             <button type="button" id="run" class="primary">
-              Run assembly <span aria-hidden="true">▸</span>
+              Run contact trial <span aria-hidden="true">▸</span>
             </button>
           </div>
         </header>
@@ -168,10 +179,16 @@
                 <span class="node-icon" aria-hidden="true">⌖</span><b>Locate</b>
               </div>
               <div class="node normal-node" data-phase="grasp" style="--row: 1">
-                <span class="node-icon" aria-hidden="true">◇</span><b>Grasp</b>
+                <span class="node-icon" aria-hidden="true">◇</span>
+                <div><b>Grasp</b><small id="grasp-detail" hidden>Align to hex flats</small></div>
               </div>
               <div class="node normal-node" data-phase="align" style="--row: 2">
-                <span class="node-icon" aria-hidden="true">⊕</span><b>Align</b>
+                <span class="node-icon" aria-hidden="true">⊕</span>
+                <div><b id="high-align-label">Align</b><small id="high-align-detail" hidden>Top + wrist RGB</small></div>
+              </div>
+              <div class="node normal-node" data-phase="low_align" style="--row: 3" hidden>
+                <span class="node-icon" aria-hidden="true">⊙</span>
+                <div><b>Low alignment</b><small id="low-align-detail">Force-guided entry</small></div>
               </div>
               <div class="node normal-node" data-phase="mate" style="--row: 3">
                 <span class="node-icon" aria-hidden="true">⇣</span><b>Mate</b>

@@ -1,6 +1,8 @@
 # Single-arm YAM starter
 
-A Code-as-Policy runner for one gripper, a top camera, and a wrist camera. It advances each step only after fresh RGB confirms the expected part, lateral position, and height. The same runner takes either a MuJoCo station or a YAM station.
+A Code-as-Policy runner for one gripper, a top camera, and a wrist camera. It advances each step only after fresh RGB confirms the expected part, lateral position, and height. The console accepts event station adapters. The precision contact policy has been verified in MuJoCo and still needs a contact adapter for the event YAM.
+
+Start with the [event quickstart](docs/event-quickstart.md) for the offline rehearsal, calibration, and first real placement checklist.
 
 ## Run the Fuse workcell
 
@@ -23,16 +25,48 @@ The shifted profile moves the fixture by 13 mm and −11 mm, rotates it 4.5°, a
 
 ## Exercise physical contact and recovery
 
-In the dashboard, choose **Contact recovery** and **Run contact trial**. This starts at step 6 with a rigidly fixtured stack and a prepared, welded grasp of the first tie rod. MuJoCo integrates the YAM joint actuators and rod contact during the push. An 8 mm command offset makes the rod hit the upper-insulator rim. The controller stops the push at the measured contact threshold, retracts while holding the rod, uses fresh RGB to confirm the open bore, and tries again. Seating is verified from fresh images after release. Arm and camera contact still abort the trial.
+In the dashboard, choose **Contact recovery** and **Run contact trial**. The first five parts are fixtured to represent the start of step 6. Tie Rod 01 starts unmarked and loose in its rack. The controller finds the rod with wrist RGB, closes the actuated jaws on the hex head, checks contact at both pads, and lifts clear of the rack. MuJoCo models frictional retention with tuned practice-pad parameters. Wrist RGB measures the held rod before insertion. An 8 mm command offset causes rim contact. The controller reacts to the simulated axial contact force, retracts, rechecks the bore with RGB, and retries. The jaws open once the rod is guided in the bore, and fresh RGB verifies final seating. Unexpected arm or camera contact aborts the trial.
+
+The [adaptation guide](docs/adapt-peg-insertion.md) covers what to configure, what feedback the station supplies, and how to qualify the same pickup and insertion sequence in a different workcell.
 
 ```sh
-uv run --locked --group sim python -m yam_starter --backend fuse-contact --contact-jams 2 --output outputs/fuse-contact.json
+uv run --locked --group sim python -m yam_starter --backend fuse-contact --contact-jams 2 \
+  --contact-grip recovery --recovery-model gpt-6.2-sol --recovery-effort low --recovery-keychain \
+  --output outputs/fuse-contact.json
 uv run --locked --group sim python -m yam_starter.console --contact-jams 2 --recovery-model gpt-6-astra
 ```
 
-`--contact-jams` controls the number of deliberately offset commands, from zero to two. Two measured failures at the same step make the recovery model eligible. The contact report includes the measured peak normal force, clearance and RGB checks, and final seating verdict. This trial exercises insertion contact and recovery with a prepared grasp. The full assembly scene uses the separately guarded kinematic rehearsal.
+The dashboard starts with **Fine alignment · 2.2 mm**, which exercises local correction after contact. **Y miss · 2.2 mm** and **Diagonal miss · 3 mm** exercise the probe grid with wrist reinspection near the rim. Choose **Jam recovery · 8 mm** to exercise the wider withdrawal and RGB reinspection with the recovery grip. This Tie Rod 01 setup places the TCP 2 mm lower on the hex head before closing and uses a 2 mm height tolerance for RGB seating. `--contact-jams` controls the number of deliberate large misses, from zero to two. Two measured failures at the same step make the recovery model eligible. The contact report includes peak axial contact force, clearance and RGB checks, and the final seating verdict. The dashboard defaults to half speed, with quarter speed available for inspection. The 19-step sequence uses the separately guarded kinematic rehearsal.
 
-For the event, connect the real and MuJoCo station factories to the same policy runner and console.
+The contact runner also supports the round-tip, nut-down Tie Rod 05. Both practice rods have a 9.8 mm shaft diameter. Tie Rod 05 uses a 23.8 mm bore to pass its lower nut, while Tie Rod 01 uses a 13.16 mm bore. The `RodInsertion` presets configure the tip, grasp height, rack viewing angle, bore radius and height, and gripper clearance at release. Tie Rod 05 is released once it is guided in the bore so the jaws clear the fixture. Top and wrist RGB then verify the seated tip.
+
+```sh
+for profile in nominal shifted; do
+  uv run --locked --group sim python -m yam_starter --backend fuse-contact \
+    --contact-rod tie_rod_05 --contact-jams 0 --profile "$profile" --sensor rgb \
+    --output "outputs/tie-rod-05-${profile}-rgb.json"
+done
+```
+
+Use `--contact-rod all` to run Tie Rods 01–08 in order in one live physics scene. The runner checks the assigned bore with fresh top RGB before each pickup. After release it checks the seated tip with top and wrist RGB and requires its height to be within 2 mm of the expected seat before advancing. The report includes independent MuJoCo scores for the rods at the end of the run.
+
+```sh
+for profile in nominal shifted; do
+  uv run --locked --group sim python -m yam_starter --backend fuse-contact \
+    --contact-rod all --profile "$profile" --sensor rgb \
+    --output "outputs/eight-rods-${profile}-rgb.json"
+done
+```
+
+### Screen precision recipes before hardware
+
+```sh
+uv run --locked --group sim python -m yam_starter.qualify --output outputs/precision-qualification.json
+```
+
+The screen compares direct guarded insertion, a bounded hexagonal grid of contact probes, and the force-guided spiral on the same cases. These three recipes get one attempt each. A separate case exercises withdrawal and reinspection after repeated misses. The report records the starting conditions, phase outcomes, simulator time, and independent errors for held-head estimates and final seating. Simulation completion requires RGB verification plus a final MuJoCo score within the stated screening limits. An occupied bore and a large miss are evaluated for correct refusal or stopping. The hardware whitelist stays empty until there is hardware evidence.
+
+The following command connects event station factories to the console's generic runner.
 
 ```sh
 uv run --locked --group sim python -m yam_starter.console --sim event_setup:mujo --real event_setup:real
@@ -41,6 +75,24 @@ uv run --locked --group sim python -m yam_starter.console --sim event_setup:mujo
 The real tab shows both feeds without commanding motion by default. Add `--allow-hardware-motion` at launch after validating the station adapter and task. Use `--gripper-open-mm` and `--gripper-closed-mm` for the measured jaw travel. The supplied factory owns hardware calibration, contact controls, and operating envelope. A camera can provide registered metric depth via `Camera.read_depth_m`. RGB-only recipes remain available when depth is missing. Keep fixtures observable from an inspection pose after release.
 
 The console and CLI route repeated failures at the same step and failure type to the optional recovery model. The first failure uses a bounded local action. On the second, `--recovery-model gpt-6.2-astra` requests that model as a selector over the actions in the runner's menu. The model id must be available to the selected Codex account. The adapter exposes a rescan for uncertain seating, and an event hardware backend can expose additional validated actions such as guarded withdrawal. Model errors stop the affected step.
+
+For GPT-6.2 Sol at low reasoning with macOS Keychain, launch the console with the following command. The credential is a generic password with service `yam-starter.openai` and account `recovery`. The CLI supports the same recovery flags.
+
+```sh
+uv run --locked --group sim python -m yam_starter.console \
+  --recovery-model gpt-6.2-sol --recovery-effort low --recovery-keychain
+```
+
+**Jam recovery** in the built-in simulator lets the model compose a named recovery from guarded operations. For the CLI, add `--compose-recovery` to the Fuse contact command above. Every generated skill must withdraw first, verify the assigned opening in fresh RGB, and return to a guarded approach. The model can add a wrist check of the held rod or a second view of the opening. Final post-release RGB still decides whether the skill succeeded. These compositions are currently enabled in the contact simulator.
+
+After a verified run, save the skill JSON and replay it without a model call.
+
+```sh
+jq -e '.steps[0].recovery | select(.seating_verified) | .skill' \
+  outputs/fuse-contact.json > outputs/recovery-skill.json
+uv run --locked --group sim python -m yam_starter --backend fuse-contact \
+  --contact-grip recovery --contact-jams 2 --recovery-skill outputs/recovery-skill.json
+```
 
 ## Run the small example
 

@@ -87,6 +87,19 @@ def test_fixture_registration_on_moved_yam_scene():
         assert station.capture("wrist").depth_m.shape == (630, 840)
 
 
+def test_contact_scene_registers_from_geometry_without_simulator_color_dots():
+    from yam_starter.contact_trial import open_contact_trial
+
+    with open_contact_trial("shifted", sequence=True) as station:
+        fit, _ = station.calibrate()
+        assert np.allclose(fit.translation, [.013, -.011], atol=.0015)
+        assert np.isclose(np.rad2deg(fit.yaw_rad), 4.5, atol=.5)
+        for geom_id in range(station.model.ngeom):
+            geom = station.model.geom(geom_id)
+            assert not geom.name.startswith("cal_marker_")
+            assert not np.allclose(geom.rgba, [.98, .89, .025, 1.])
+
+
 def test_shifted_fuse_rehearsal_verifies_only_unblocked_placements():
     from yam_starter.fuse_workcell import open_workcell, run_fuse
 
@@ -124,12 +137,21 @@ def test_dashboard_http_cameras_and_local_actions():
         try:
             dashboard = urlopen(url + "/", timeout=3).read()
             assert b"Policy graph" in dashboard and b'id="sensor"' in dashboard
+            assert b'id="speed"' in dashboard and b'id="contact-test"' in dashboard
             assert b'id="calibrate"' not in dashboard and b'id="profile"' not in dashboard
             assert urlopen(url + "/frame/top?v=1", timeout=3).read() == b"jpeg"
             with urlopen(url + "/stream/cameras", timeout=3) as stream:
                 assert stream.headers.get_content_type() == "text/event-stream"
                 assert stream.readline().startswith(b"data: ")
             assert b'"mode": "sim"' in urlopen(url + "/api/state", timeout=3).read()
+            speed = Request(url + "/api/action", data=b'{"command":"speed","speed":0.25}',
+                            headers={"Content-Type": "application/json"})
+            assert urlopen(speed, timeout=3).status == 202
+            assert session.snapshot()["speed"] == .25 and session.jobs.empty()
+            contact_test = Request(url + "/api/action", data=b'{"command":"contact_test","contact_test":"jam_recovery"}',
+                                   headers={"Content-Type": "application/json"})
+            assert urlopen(contact_test, timeout=3).status == 202
+            assert session.snapshot()["contact_test"] == "jam_recovery" and session.jobs.empty()
             request = Request(url + "/api/action", data=b'{"command":"run"}',
                               headers={"Content-Type": "application/json"})
             assert urlopen(request, timeout=3).status == 202
@@ -174,6 +196,23 @@ def test_wrist_camera_has_a_mesh_collision_hull():
         assert camera.contype[0] != 0
         assert int(camera.type[0]) == station.mj.mjtGeom.mjGEOM_MESH
         assert int(camera.bodyid[0]) == station.model.body("wrist_camera").id
+
+
+def test_wrist_camera_renders_both_gripper_jaws():
+    from yam_starter.fuse_workcell import open_workcell
+
+    with open_workcell() as station:
+        station.data.qpos[6:8] = .016
+        station.mj.mj_forward(station.model, station.data)
+        station.renderer.enable_segmentation_rendering()
+        station.renderer.update_scene(station.data, camera="wrist")
+        labels = station.renderer.render()
+        visible_geoms = labels[..., 0][labels[..., 1] == station.mj.mjtObj.mjOBJ_GEOM]
+        for name in ("left_finger", "right_finger"):
+            body = station.model.body(name).id
+            jaw_meshes = np.flatnonzero((station.model.geom_bodyid == body) &
+                                       (station.model.geom_type == station.mj.mjtGeom.mjGEOM_MESH))
+            assert np.isin(visible_geoms, jaw_meshes).any(), name
 
 
 def test_collision_between_clear_endpoints_blocks_move_before_motion(monkeypatch):

@@ -15,32 +15,85 @@ def load_factory(spec):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Run a shared RGB-verified manipulation recipe.")
-    parser.add_argument("--backend", default="demo", help="demo, fuse, fuse-contact, or a module:factory")
+    parser.add_argument("--backend", default="demo", help="demo, fuse, fuse-contact, peg-contact, or a module:factory")
     parser.add_argument("--execute", action="store_true", help="Allow motion with an explicit external backend")
     parser.add_argument("--observe-only", action="store_true", help="Inspect top and wrist RGB without motion")
     parser.add_argument("--gripper-open-mm", type=float, default=60.)
     parser.add_argument("--gripper-closed-mm", type=float, default=0.)
     parser.add_argument("--profile", choices=("nominal", "shifted"), default="nominal")
     parser.add_argument("--contact-jams", type=int, choices=(0, 1, 2), default=1)
+    parser.add_argument("--contact-rod", default="tie_rod_01", help="Rod preset or 'all' for the fuse-contact backend")
+    parser.add_argument("--contact-grip", choices=("standard", "recovery"), default="standard",
+                        help="Grasp setup for the Fuse contact trial")
+    parser.add_argument("--compose-recovery", action="store_true", help="Let the model compose a Fuse simulation recovery")
+    parser.add_argument("--recovery-skill", type=Path, help="Replay a saved composed skill in a Fuse contact trial")
     parser.add_argument("--sensor", choices=("rgb", "depth"), default="rgb")
     parser.add_argument("--through", type=int, choices=range(1, 20), default=19)
     parser.add_argument("--recovery-model", help="Send recovery images to this Codex CLI vision model")
+    parser.add_argument("--recovery-effort", choices=("low", "medium", "high"))
+    parser.add_argument("--recovery-keychain", action="store_true", help="Use the macOS Keychain recovery API key")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    if (args.compose_recovery or args.recovery_skill) and (args.backend != "fuse-contact" or args.contact_rod == "all"):
+        parser.error("composed recoveries run in a single Fuse contact trial")
+    if (args.compose_recovery or args.recovery_skill) and args.sensor != "rgb":
+        parser.error("composed recoveries require RGB verification")
+    if args.recovery_skill and args.recovery_model:
+        parser.error("select either a saved recovery skill or a recovery model")
+    if args.compose_recovery and not (args.recovery_model or args.recovery_skill):
+        parser.error("--compose-recovery requires a recovery model or a saved skill")
+    if args.contact_grip == "recovery" and (args.backend != "fuse-contact" or args.contact_rod != "tie_rod_01"):
+        parser.error("the recovery grip is qualified for the single Tie Rod 01 contact trial")
 
     advisor = None
     if args.recovery_model:
         from .recovery_agent import codex_advisor
-        advisor = codex_advisor(args.recovery_model)
-    if args.backend == "fuse-contact":
-        from .contact_trial import open_contact_trial, run_contact_trial
+        advisor = codex_advisor(args.recovery_model, effort=args.recovery_effort, keychain=args.recovery_keychain)
+    if args.recovery_skill:
+        try:
+            skill = json.loads(args.recovery_skill.read_text())
+        except (OSError, ValueError) as exc:
+            parser.error(f"could not read recovery skill: {exc}")
+
+        def advisor(_evidence, _frames):
+            return {"action": "compose_skill", "reason": "replay saved skill", "skill": skill}
+    if args.backend == "peg-contact":
+        from .contact_trial import run_contact_trial
         from .fuse_workcell import as_calibration
-        with open_contact_trial(args.profile, depth=args.sensor == "depth") as station:
+        from .peg_workcell import PLACEMENT, open_peg_workcell
+        if args.sensor != "rgb":
+            parser.error("peg-contact uses top and wrist RGB")
+        with open_peg_workcell(args.profile) as station:
             if args.observe_only:
                 fit, seconds = station.calibrate()
                 report = {"mode": "observe_only", "calibration": as_calibration(fit, seconds)}
             else:
-                report = run_contact_trial(station, jams=args.contact_jams, advisor=advisor, mode=args.sensor)
+                report = run_contact_trial(station, part=PLACEMENT, jams=0, advisor=advisor, seating_tolerance_m=.002)
+        return write_report(report, args.output)
+    if args.backend == "fuse-contact":
+        from .contact_trial import (CONTACT_RODS, RECOVERY_ROD, ROD_SEQUENCE, SEQUENCE_RODS,
+                                    open_contact_trial, run_contact_sequence, run_contact_trial)
+        from .fuse_workcell import as_calibration
+        sequence = args.contact_rod == "all"
+        config = SEQUENCE_RODS[ROD_SEQUENCE[0]] if sequence else CONTACT_RODS.get(args.contact_rod)
+        if args.contact_grip == "recovery":
+            config = RECOVERY_ROD
+        if config is None:
+            parser.error(f"--contact-rod must be 'all' or one of {', '.join(CONTACT_RODS)}")
+        if sequence and (args.sensor != "rgb" or args.observe_only):
+            parser.error("the contact sequence requires RGB execution")
+        with open_contact_trial(args.profile, depth=args.sensor == "depth", config=config, sequence=sequence) as station:
+            if sequence:
+                report = run_contact_sequence(station, advisor=advisor)
+            elif args.observe_only:
+                fit, seconds = station.calibrate()
+                report = {"mode": "observe_only", "calibration": as_calibration(fit, seconds)}
+            else:
+                tolerance = .002 if args.contact_grip == "recovery" else .003
+                report = run_contact_trial(station, jams=args.contact_jams, advisor=advisor, mode=args.sensor,
+                                           seating_tolerance_m=tolerance,
+                                           compose_recovery=args.compose_recovery or args.recovery_skill is not None,
+                                           recovery_source="saved_skill" if args.recovery_skill else "model")
         return write_report(report, args.output)
     if args.backend == "fuse":
         from .fuse_workcell import as_calibration, open_workcell, run_fuse
