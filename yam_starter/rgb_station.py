@@ -1,5 +1,6 @@
 """Calibrated top and wrist RGB for a real driver or event simulator."""
 
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Callable
 
@@ -56,8 +57,14 @@ def mujoco_frame(model, data, renderer, camera_name, *, depth=False):
     rgb = renderer.render().copy()
     h, w = rgb.shape[:2]
     cam = model.camera(camera_name).id
-    focal = h / (2 * np.tan(np.deg2rad(model.cam_fovy[cam]) / 2))
-    intrinsics = np.array([[focal, 0, (w - 1) / 2], [0, focal, (h - 1) / 2], [0, 0, 1]])
+    cx, cy = (w - 1) / 2, (h - 1) / 2
+    if np.all(model.cam_sensorsize[cam] > 0):
+        pixels_per_length = np.asarray([w, h]) / model.cam_sensorsize[cam]
+        fx, fy = model.cam_intrinsic[cam, :2] * pixels_per_length
+        cx, cy = np.array([cx, cy]) - model.cam_intrinsic[cam, 2:] * pixels_per_length
+    else:
+        fx = fy = h / (2 * np.tan(np.deg2rad(model.cam_fovy[cam]) / 2))
+    intrinsics = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1]])
     transform = np.eye(4)
     transform[:3, :3] = data.cam_xmat[cam].reshape(3, 3) @ np.diag([1., -1., -1.])
     transform[:3, 3] = data.cam_xpos[cam]
@@ -69,6 +76,20 @@ def mujoco_frame(model, data, renderer, camera_name, *, depth=False):
         finally:
             renderer.disable_depth_rendering()
     return Frame(rgb, intrinsics, transform, depth_m)
+
+
+@contextmanager
+def mujoco_renderers(model):
+    import mujoco
+
+    sizes = {}
+    for role in ("top", "wrist"):
+        camera = model.camera(role).id
+        sizes[role] = tuple(model.cam_resolution[camera]) if np.all(model.cam_sensorsize[camera] > 0) else (840, 630)
+    with ExitStack() as stack:
+        renderers = {size: stack.enter_context(mujoco.Renderer(model, width=size[0], height=size[1]))
+                     for size in set(sizes.values())}
+        yield {role: renderers[size] for role, size in sizes.items()}
 
 
 class RgbStation:

@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 from time import perf_counter
-from xml.etree.ElementTree import Element, SubElement, parse, tostring
+from xml.etree.ElementTree import Element, SubElement, fromstring, parse, tostring
 
 import cv2
 import numpy as np
@@ -14,7 +14,7 @@ from scipy.spatial.transform import Rotation, Slerp
 from .calibration import fixture_fit, image_to_plane
 from .core import Failed, Frame, Marker, Pose, depth_position, triangulate
 from .hex_rgb import observe_round_tip
-from .rgb_station import mujoco_frame
+from .rgb_station import mujoco_frame, mujoco_renderers
 
 ASSETS = Path(__file__).with_name("assets")
 TABLE = .798
@@ -199,7 +199,7 @@ class YamRehearsal:
     """Kinematic reach and camera rehearsal with a rigid simulated attachment."""
 
     def __init__(self, mj, model, data, renderer, *, depth=False, on_pose=None):
-        self.mj, self.model, self.data, self.renderer = mj, model, data, renderer
+        self.mj, self.model, self.data, self.renderers = mj, model, data, renderer
         self.depth = depth
         self.on_pose = on_pose
         self.site = model.site("grasp_site").id
@@ -228,10 +228,10 @@ class YamRehearsal:
         return yaw(heading + np.pi / 3 + offset) * DOWN
 
     def capture(self, role):
-        return mujoco_frame(self.model, self.data, self.renderer, role, depth=self.depth)
+        return mujoco_frame(self.model, self.data, self.renderers[role], role, depth=self.depth)
 
     def preview_rgb(self, role):
-        return mujoco_frame(self.model, self.data, self.renderer, role)
+        return mujoco_frame(self.model, self.data, self.renderers[role], role)
 
     def observe(self):
         return self.capture("top"), self.capture("wrist")
@@ -427,13 +427,17 @@ class YamRehearsal:
 
 
 @contextmanager
-def open_workcell(profile="nominal", *, depth=False, on_pose=None):
+def open_workcell(profile="nominal", *, depth=False, on_pose=None, calibration=None):
     import mujoco
 
     xml, assets = build_scene(PROFILES[profile], rehearsal_markers=True)
+    if calibration is not None:
+        root = fromstring(xml)
+        calibration.apply_to_yam(root)
+        xml = tostring(root, encoding="unicode")
     model = mujoco.MjModel.from_xml_string(xml, assets)
     data = mujoco.MjData(model)
-    with mujoco.Renderer(model, width=840, height=630) as renderer:
+    with mujoco_renderers(model) as renderer:
         yield YamRehearsal(mujoco, model, data, renderer, depth=depth, on_pose=on_pose)
 
 

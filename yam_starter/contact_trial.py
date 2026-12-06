@@ -19,6 +19,7 @@ from .fuse_workcell import (
     recipe, seat_target, xyz, yaw,
 )
 from .hex_rgb import HEX_PERIOD, observe_hex_head, observe_round_tip
+from .rgb_station import mujoco_renderers
 
 ROD = "tie_rod_01"
 BORE_Z = TABLE + .0014 * 97.5
@@ -465,10 +466,14 @@ def rack_inspection(part, config):
 @contextmanager
 def open_contact_trial(profile="nominal", *, depth=False, on_pose=None, rack_yaw_offset_deg=0.,
                        occupied_bore=False, pad_friction=None, config=CONTACT_RODS[ROD], sequence=False,
-                       obstruction_m=0.):
+                       obstruction_m=0., calibration=None):
     profile = PROFILES[profile]
     xml, assets = contact_scene(profile, rack_yaw_offset_deg, config=config, occupied_bore=occupied_bore,
                                 pad_friction=pad_friction, sequence=sequence, obstruction_m=obstruction_m)
+    if calibration is not None:
+        root = fromstring(xml)
+        calibration.apply_to_yam(root)
+        xml = tostring(root, encoding="unicode")
     part = next(part for part in recipe() if part["name"] == config.rod)
     with open_contact_scene(xml, assets, profile, config, part, depth=depth, on_pose=on_pose) as station:
         yield station
@@ -483,7 +488,7 @@ def open_contact_scene(xml, assets, profile, config, part, *, depth=False, on_po
     model.actuator_gainprm[:6, 0] *= 3.
     model.actuator_biasprm[:6, 1] *= 3.
     model.actuator_biasprm[:6, 2] *= 1.5
-    with mujoco.Renderer(model, width=840, height=630) as renderer:
+    with mujoco_renderers(model) as renderer:
         station = station_type(mujoco, model, mujoco.MjData(model), renderer, config=config, profile=profile, depth=depth)
         station.start_above_rack(*rack_inspection(part, config))
         station.on_pose = on_pose

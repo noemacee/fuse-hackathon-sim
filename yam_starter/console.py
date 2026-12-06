@@ -34,11 +34,12 @@ CONTACT_TEST_OFFSETS = {
 class Session:
     def __init__(self, real=None, *, sim=None, allow_hardware=False, model=None, gripper_open_m=.06,
                  gripper_closed_m=0., contact_jams=1, recovery_effort=None, recovery_keychain=False,
-                 scenario="contact", contact_test="fine_alignment"):
+                 scenario="contact", contact_test="fine_alignment", camera_calibration=None):
         self.real, self.sim, self.allow_hardware = real, sim, allow_hardware
         self.gripper_open_m, self.gripper_closed_m = gripper_open_m, gripper_closed_m
         self.advisor = codex_advisor(model, effort=recovery_effort, keychain=recovery_keychain) if model else None
         self.contact_jams = contact_jams
+        self.camera_calibration = camera_calibration
         self.lock, self.stop = Lock(), Event()
         self.camera_changed = Condition(self.lock)
         self.motion_changed = Condition(self.lock)
@@ -235,7 +236,8 @@ class Session:
         opener = open_contact_trial if contact else open_workcell
         jam_recovery = contact and settings["contact_test"] == "jam_recovery"
         grip = {"config": RECOVERY_ROD} if jam_recovery else {}
-        with opener(settings["profile"], depth=settings["sensor"] == "depth", on_pose=on_pose, **grip) as station:
+        with opener(settings["profile"], depth=settings["sensor"] == "depth", on_pose=on_pose,
+                    calibration=self.camera_calibration, **grip) as station:
             self.assign(can_run=True, steps=["Tie Rod 01"] if contact else self.sim_steps(),
                         station_kind="Actuator-driven pickup and insertion" if contact else "Kinematic rehearsal")
             if command == "run":
@@ -413,6 +415,7 @@ class Handler(BaseHTTPRequestHandler):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--calibration", type=Path, help="Load camera calibration JSON for the built-in simulator")
     parser.add_argument("--sim", help="Event simulator context-manager factory, in module:factory form")
     parser.add_argument("--real", help="Event station context-manager factory, in module:factory form")
     parser.add_argument("--allow-hardware-motion", action="store_true")
@@ -427,12 +430,23 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.allow_hardware_motion and not args.real:
         parser.error("--allow-hardware-motion requires --real")
+    if args.sim and args.calibration:
+        parser.error("An external simulator adapter supplies its own camera configuration.")
+    camera_calibration = None
+    if args.calibration:
+        from .sim_calibration import SimCalibration
+
+        try:
+            camera_calibration = SimCalibration.load(args.calibration)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
     session = Session(load_factory(args.real) if args.real else None,
                       sim=load_factory(args.sim) if args.sim else None,
                       allow_hardware=args.allow_hardware_motion, model=args.recovery_model,
                       gripper_open_m=args.gripper_open_mm / 1000, gripper_closed_m=args.gripper_closed_mm / 1000,
                       contact_jams=args.contact_jams, recovery_effort=args.recovery_effort,
-                      recovery_keychain=args.recovery_keychain, scenario=args.scenario, contact_test=args.contact_test)
+                      recovery_keychain=args.recovery_keychain, scenario=args.scenario, contact_test=args.contact_test,
+                      camera_calibration=camera_calibration)
     with ThreadingHTTPServer(("127.0.0.1", args.port), partial(Handler, session)) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         print(f"YAM dashboard at http://127.0.0.1:{server.server_port}", flush=True)

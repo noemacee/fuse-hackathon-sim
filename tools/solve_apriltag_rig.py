@@ -34,7 +34,7 @@ def read_image(root, filename):
     return image
 
 
-def board_observation(image, camera, tags):
+def detect_board_corners(image, tags):
     dictionary = cv2.aruco.getPredefinedDictionary(TAG_FAMILY)
     parameters = cv2.aruco.DetectorParameters()
     parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
@@ -45,6 +45,11 @@ def board_observation(image, camera, tags):
     }
     if len(matches) < 2 or len(matches) != sum(str(tag_id) in tags for tag_id in ids.ravel()):
         raise Failed("Board pose needs two distinct known tags, each visible once")
+    return matches
+
+
+def board_observation(image, camera, tags):
+    matches = detect_board_corners(image, tags)
     points = np.vstack([tag_corners(tags[str(tag_id)]) for tag_id in matches])
     pixels = np.vstack(list(matches.values()))
     intrinsics = np.asarray(camera["intrinsics"], dtype=float)
@@ -82,9 +87,12 @@ def solve_dataset(manifest, root):
     if np.linalg.svd(changes, compute_uv=False)[1] < np.deg2rad(5.):
         raise Failed("Wrist views need varied rotations about at least two axes")
 
-    top, top_rms = board_observation(read_image(root, manifest["top_image"]), manifest["top"], tags)
-    observed, reprojection = zip(*(board_observation(
-        read_image(root, view["image"]), manifest["wrist"], tags) for view in views))
+    top_image = read_image(root, manifest["top_image"])
+    wrist_images = [read_image(root, view["image"]) for view in views]
+    if any(image.shape != wrist_images[0].shape for image in wrist_images):
+        raise Failed("Wrist calibration images must all use the same resolution")
+    top, top_rms = board_observation(top_image, manifest["top"], tags)
+    observed, reprojection = zip(*(board_observation(image, manifest["wrist"], tags) for image in wrist_images))
     observed = np.array(observed)
     r, t = cv2.calibrateHandEye(rotations, robot[training, :3, 3],
                                 observed[training, :3, :3], observed[training, :3, 3],
@@ -95,7 +103,9 @@ def solve_dataset(manifest, root):
     board_poses = robot @ tcp_from_wrist @ observed
     base_from_board = transform(Rotation.from_matrix(board_poses[training, :3, :3]).mean().as_matrix(),
                                 board_poses[training, :3, 3].mean(axis=0))
-    return {"tcp_from_wrist": tcp_from_wrist.tolist(),
+    cameras = {role: {"intrinsics": manifest[role]["intrinsics"], "resolution_px": list(image.shape[::-1])}
+               for role, image in (("top", top_image), ("wrist", wrist_images[0]))}
+    return {"cameras": cameras, "tcp_from_wrist": tcp_from_wrist.tolist(),
             "base_from_top": (base_from_board @ np.linalg.inv(top)).tolist(),
             "base_from_board": base_from_board.tolist(),
             "top_reprojection_rms_px": top_rms,

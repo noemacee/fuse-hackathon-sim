@@ -30,8 +30,8 @@ CONFIG = RodInsertion("round_peg", "occupant", PEG_RADIUS, PEG_LENGTH, .055, MOU
                       release_tcp_clearance_m=.014, max_axial_grip_shift_m=.005, max_bore_core_ratio=.75)
 
 
-def add_socket(world, assets, center, obstruction_m):
-    fixture = SubElement(world, "body", name="socket", pos=xyz(center))
+def add_socket(world, assets, center, obstruction_m, *, name="socket"):
+    fixture = SubElement(world, "body", name=name, pos=xyz(center))
     SubElement(fixture, "geom", type="box", pos="0 0 -.005", size=".032 .032 .005",
                rgba=".22 .27 .31 1", conaffinity="3")
     if obstruction_m:
@@ -48,9 +48,9 @@ def add_socket(world, assets, center, obstruction_m):
             vertices = [(r * np.cos(theta), r * np.sin(theta), z)
                         for z, inner in ((z0, inner0), (z1, inner1))
                         for theta in (a, b) for r in (inner, SOCKET_RADIUS)]
-            name = f"socket_{layer}_{segment}"
-            SubElement(assets, "mesh", name=name, vertex=xyz(np.ravel(vertices)))
-            SubElement(fixture, "geom", type="mesh", mesh=name, rgba=xyz(rim), conaffinity="3")
+            mesh_name = f"{name}_{layer}_{segment}"
+            SubElement(assets, "mesh", name=mesh_name, vertex=xyz(np.ravel(vertices)))
+            SubElement(fixture, "geom", type="mesh", mesh=mesh_name, rgba=xyz(rim), conaffinity="3")
 
 
 def build_peg_scene(profile, *, occupied=False, obstruction_m=0.):

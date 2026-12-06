@@ -18,6 +18,7 @@ def main(argv=None):
     parser.add_argument("--backend", default="demo", help="demo, fuse, fuse-contact, peg-contact, or a module:factory")
     parser.add_argument("--execute", action="store_true", help="Allow motion with an explicit external backend")
     parser.add_argument("--observe-only", action="store_true", help="Inspect top and wrist RGB without motion")
+    parser.add_argument("--calibration", type=Path, help="Load camera calibration JSON for the built-in Fuse simulator")
     parser.add_argument("--gripper-open-mm", type=float, default=60.)
     parser.add_argument("--gripper-closed-mm", type=float, default=0.)
     parser.add_argument("--profile", choices=("nominal", "shifted"), default="nominal")
@@ -34,6 +35,16 @@ def main(argv=None):
     parser.add_argument("--recovery-keychain", action="store_true", help="Use the macOS Keychain recovery API key")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args(argv)
+    if args.calibration and args.backend not in {"fuse", "fuse-contact"}:
+        parser.error("--calibration requires a built-in Fuse backend")
+    calibration = None
+    if args.calibration:
+        from .sim_calibration import SimCalibration
+
+        try:
+            calibration = SimCalibration.load(args.calibration)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
     if (args.compose_recovery or args.recovery_skill) and (args.backend != "fuse-contact" or args.contact_rod == "all"):
         parser.error("composed recoveries run in a single Fuse contact trial")
     if (args.compose_recovery or args.recovery_skill) and args.sensor != "rgb":
@@ -82,7 +93,8 @@ def main(argv=None):
             parser.error(f"--contact-rod must be 'all' or one of {', '.join(CONTACT_RODS)}")
         if sequence and (args.sensor != "rgb" or args.observe_only):
             parser.error("the contact sequence requires RGB execution")
-        with open_contact_trial(args.profile, depth=args.sensor == "depth", config=config, sequence=sequence) as station:
+        with open_contact_trial(args.profile, depth=args.sensor == "depth", config=config, sequence=sequence,
+                                calibration=calibration) as station:
             if sequence:
                 report = run_contact_sequence(station, advisor=advisor)
             elif args.observe_only:
@@ -97,7 +109,7 @@ def main(argv=None):
         return write_report(report, args.output)
     if args.backend == "fuse":
         from .fuse_workcell import as_calibration, open_workcell, run_fuse
-        with open_workcell(args.profile, depth=args.sensor == "depth") as station:
+        with open_workcell(args.profile, depth=args.sensor == "depth", calibration=calibration) as station:
             if args.observe_only:
                 fit, seconds = station.calibrate()
                 report = {"mode": "observe_only", "calibration": as_calibration(fit, seconds)}

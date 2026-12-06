@@ -11,6 +11,7 @@ from scipy.spatial.transform import Rotation
 
 from tools.solve_apriltag_rig import TAG_FAMILY, board_observation, pose_delta, solve_dataset, tag_corners, transform
 from yam_starter.fuse_workcell import camera_axes, xyz
+from yam_starter.peg_workcell import SOCKET_DEPTH, add_socket
 from yam_starter.rgb_station import mujoco_frame
 
 LAYOUTS = {
@@ -22,6 +23,7 @@ LAYOUTS = {
 WRIST_POSITIONS = [(-.15, -.18, .38), (.12, -.19, .41), (.11, .16, .44), (-.14, .15, .41),
                    (.03, -.21, .37), (-.04, .09, .34), (.17, -.03, .39), (-.16, -.04, .40),
                    (.07, .15, .37), (.15, -.14, .42)]
+BORES = {"check_bore": [.155, -.065, 0.]}
 
 
 def look_at(position, target):
@@ -40,6 +42,12 @@ def pinhole_image(base_from_camera, base_from_board, k, tags, patterns):
     rvec = Rotation.from_matrix(camera_from_board[:3, :3]).as_rotvec()
     tvec = camera_from_board[:3, 3]
     gray = np.full((600, 960), 217, dtype=np.uint8)
+    angles = np.linspace(0., 2. * np.pi, 48, endpoint=False)
+    radial = np.column_stack([np.cos(angles), np.sin(angles), np.zeros_like(angles)])
+    for bore in BORES.values():
+        for radius, level in ((.024, 172), (.008, 35)):
+            pixels, _ = cv2.projectPoints(bore + radius * radial, rvec, tvec, k, None)
+            cv2.fillConvexPoly(gray, np.rint(pixels.reshape(-1, 2)).astype(np.int32), level)
     for tag_id, pattern in patterns.items():
         pixels, _ = cv2.projectPoints(tag_corners(tags[tag_id]), rvec, tvec, k, None)
         edge = len(pattern) - .5
@@ -50,19 +58,18 @@ def pinhole_image(base_from_camera, base_from_board, k, tags, patterns):
     return cv2.GaussianBlur(gray, (5, 5), .75)
 
 
-def mujoco_images(base_from_board, views, tags):
-    import mujoco
-
-    root = Element("mujoco")
-    visual = SubElement(root, "visual")
-    SubElement(visual, "global", offwidth="960", offheight="600")
-    asset = SubElement(root, "asset")
+def add_board(root, base_from_board, tags, bores):
+    asset = root.find("asset")
     SubElement(asset, "material", name="white", rgba=".95 .95 .95 1", emission="1")
     SubElement(asset, "material", name="black", rgba=".015 .015 .015 1", emission="1")
     world = SubElement(root, "worldbody")
     board = SubElement(world, "body", pos=xyz(base_from_board[:3, 3]), quat=xyz(
         Rotation.from_matrix(base_from_board[:3, :3]).as_quat(scalar_first=True)))
-    SubElement(board, "geom", type="box", size=".135 .083 .002", pos="0 .012 -.0022", material="white")
+    corners = np.vstack([tag_corners(tag) for tag in tags.values()])[:, :2]
+    low, high = corners.min(axis=0), corners.max(axis=0)
+    margin = .15 * max(tag["size_m"] for tag in tags.values())
+    SubElement(board, "geom", type="box", size=xyz(np.r_[(high - low) / 2. + margin, .002]),
+               pos=xyz(np.r_[(high + low) / 2., -.0022]), material="white")
     for tag_id, pattern in markers(tags, 8).items():
         spec = tags[tag_id]
         cell = spec["size_m"] / len(pattern)
@@ -71,6 +78,20 @@ def mujoco_images(base_from_board, views, tags):
             pos = (x + (col - 3.5) * cell, y - (row - 3.5) * cell, -.0001)
             SubElement(board, "geom", type="box", size=xyz((cell / 2., cell / 2., .0001)),
                        pos=xyz(pos), material="black")
+    for index, bore in enumerate(bores.values()):
+        add_socket(board, asset, np.asarray(bore) - [0., 0., SOCKET_DEPTH], obstruction_m=0.,
+                   name=f"calibration_socket_{index}")
+
+
+def mujoco_images(base_from_board, views, tags):
+    import mujoco
+
+    root = Element("mujoco")
+    visual = SubElement(root, "visual")
+    SubElement(visual, "global", offwidth="960", offheight="600")
+    SubElement(root, "asset")
+    world = SubElement(root, "worldbody")
+    add_board(root, base_from_board, tags, BORES)
     for index, view in enumerate(views):
         opengl = view[:3, :3] @ np.diag((1., -1., -1.))
         SubElement(world, "camera", name=f"view_{index}", pos=xyz(view[:3, 3]),
@@ -104,17 +125,25 @@ def rehearse(engine, folder, tags):
                   for view, k in zip(views, [top_k, *([wrist_k] * len(wrist))]))
     else:
         images = mujoco_images(board, views, tags)
-    manifest = {"tags": tags, "top_image": "top.png", "wrist_views": []}
+    manifest = {"tags": tags, "bores_in_board_m": BORES, "top_image": "top.png", "wrist_views": []}
     for index, (image, k) in enumerate(images):
         role = "wrist" if index else "top"
         name = f"wrist-{index:02d}.png" if index else "top.png"
         cv2.imwrite(str(folder / name), image)
         manifest[role] = {"intrinsics": k.tolist()}
+        local = np.linalg.inv(views[index]) @ board
+        bore_pixels = {}
+        for bore_name, point in BORES.items():
+            projected, _ = cv2.projectPoints(np.array([point]), Rotation.from_matrix(local[:3, :3]).as_rotvec(),
+                                             local[:3, 3], k, None)
+            bore_pixels[bore_name] = projected.reshape(2).tolist()
         if index:
             tcp = views[index] @ np.linalg.inv(mount)
             manifest["wrist_views"].append({"image": name, "xyz": tcp[:3, 3].tolist(),
                                             "wxyz": Rotation.from_matrix(tcp[:3, :3]).as_quat(scalar_first=True).tolist(),
-                                            "holdout": index > 8})
+                                            "holdout": index > 8, "bore_pixels": bore_pixels})
+        else:
+            manifest["top_bore_pixels"] = bore_pixels
 
     (folder / "dataset.json").write_text(json.dumps(manifest, indent=2) + "\n")
     fit = solve_dataset(manifest, folder)

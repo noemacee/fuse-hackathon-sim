@@ -30,6 +30,21 @@ uv run --locked python -m tools.solve_apriltag_rig \
 
 Both rehearsal scenes use rendered tag images and TCP poses as solver inputs. MuJoCo renders a 3D rig. The independent pinhole scene changes intrinsics, wrist mount, board pose, and image blur. Ground truth scores an offset target before and after a 35 mm fixture translation and 8° rotation. The wide 100 mm layout had **1.09 mm** error after the move in MuJoCo and **0.92 mm** in the pinhole scene. The compact 50 mm layout had **2.20 mm** and **5.92 mm**. The comparison changes both tag size and layout. The 2 mm rehearsal budget is for coarse alignment in these scenes. Set the hardware acceptance margin from the actual insertion clearance and check it at the working distance.
 
+### Load the measured cameras and compare overlays
+
+Regenerate the solver output from the dataset so it contains `cameras.top` and `cameras.wrist` with their pinhole matrices and image sizes. For a bore overlay, add `bores_in_board_m` to the dataset manifest, mapping each bore name to its measured mouth center `[x, y, z]` in the tag board frame. Optional `top_bore_pixels` and per-wrist-view `bore_pixels` use the same names and record independently marked pixel centers on the original images. The solver uses tag corners and robot poses. Bore annotations are reserved for the overlay check.
+
+```sh
+uv run --locked --group sim python -m tools.solve_apriltag_rig real/dataset.json \
+  --output real/calibration.json
+uv run --locked --group sim python -m tools.check_calibration_overlays \
+  real/calibration.json real/dataset.json --output outputs/real-camera-overlays
+```
+
+Open the side-by-side PNGs for the top view and the held-out wrist poses. Pink marks the detected tag corners and annotated bore centers. Cyan marks positions projected through the imported camera. In the report, compare the source-frame residuals near the work surface and check that the simulated tags match their own projected corners. The replay creates a board and bore rig in robot-base coordinates and uses the recorded TCP poses.
+
+For camera preview in the built-in Fuse workcell, run `uv run --locked --group sim python -m yam_starter.console --calibration real/calibration.json`. This mounts the top camera in the robot-base frame and the wrist camera on the modeled TCP, with each camera's own resolution. Use the overlay check first for a new camera setup. The full Fuse scene uses its own fixture geometry and camera housing mesh. For the event scene, match the simulated TCP to the measured TCP and place the fixture using its measured board-to-fixture offset.
+
 ## 3. Reuse the sequence
 
 1. Confirm the assigned hole is empty in top RGB. Approach the peg with open jaws. For a hex head, turn to the opposing flats at the pre-grasp pose. Close, lift briefly, and confirm the peg stayed in the gripper.
