@@ -16,7 +16,8 @@ const names = {
 };
 let updateError = "",
   readVersion = 0,
-  pending = false;
+  pending = false,
+  poseViewRevision = null;
 
 async function action(command, options = {}) {
   const isStop = command === "stop";
@@ -74,14 +75,53 @@ function view(state) {
   get("pause").textContent = paused ? "Resume" : "Pause";
   get("stop").disabled = !active;
   get("run-state").textContent = names[state.status] || state.status;
+  const controls = get("station-controls");
+  controls.hidden = !state.control_page;
+  if (state.control_page) controls.href = state.control_page;
+  else controls.removeAttribute("href");
+  for (const role of ["top", "wrist"]) {
+    get(role).classList.toggle("rotate-camera", state.mode === "real" && state.camera_rotation_deg === 180);
+  }
   const contact = state.last_contact;
   get("contact-detail").hidden = !contact;
   get("contact-detail").textContent = contact
     ? `Contact · ${contact.contact_body.replaceAll("_", " ")} · ${contact.peak_axial_n.toFixed(2)} N axial`
     : "";
   showHint(updateError || (state.status === "stopped" ? "" : state.message) || "");
+  renderPose(state.mode === "real" ? state.live_pose : null);
   renderGraph(state);
 }
+
+function renderPose(pose) {
+  get("pose").hidden = !pose;
+  poseViewRevision = pose?.view_revision ?? null;
+  showPoseView();
+  if (!pose) return;
+  get("pose-status").textContent = pose.status;
+  get("pose-values").hidden = !pose.joints_deg;
+  if (!pose.joints_deg) return;
+  get("pose-joints").textContent = pose.joints_deg.map((value, i) => `J${i + 1} ${value.toFixed(1)}°`).join(" · ");
+  get("pose-xyz").textContent = pose.tcp_xyz_m.map((value) => value.toFixed(3)).join(", ") + " m";
+  get("pose-quat").textContent = pose.tcp_wxyz.map((value) => value.toFixed(3)).join(", ");
+  const margin = Math.min(...pose.limit_margin_deg);
+  const joint = pose.limit_margin_deg.indexOf(margin) + 1;
+  get("pose-limit").textContent = margin < 0
+    ? `J${joint} · ${Math.abs(margin).toFixed(2)}° outside`
+    : `J${joint} · ${margin.toFixed(2)}° inside`;
+}
+
+function showPoseView() {
+  get("pose-view").hidden = poseViewRevision === null;
+  const image = get("pose-image");
+  if (poseViewRevision === null) {
+    image.removeAttribute("src");
+    return;
+  }
+  const url = "/pose/" + get("pose-angle").value + "?v=" + poseViewRevision;
+  if (image.getAttribute("src") !== url) image.setAttribute("src", url);
+}
+
+get("pose-angle").addEventListener("change", showPoseView);
 
 const cameras = new EventSource("/stream/cameras");
 cameras.onmessage = ({ data }) => {

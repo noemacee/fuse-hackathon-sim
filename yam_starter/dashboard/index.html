@@ -34,6 +34,7 @@
           <section class="station" aria-labelledby="cameras-title">
             <div class="section-head">
               <h2 id="cameras-title">Camera feeds</h2>
+              <a id="station-controls" target="_blank" rel="noopener" hidden>Official sim controls</a>
             </div>
             <div class="feeds">
               <figure>
@@ -61,6 +62,31 @@
                 </figcaption>
               </figure>
             </div>
+            <section id="pose" class="pose-panel" aria-labelledby="pose-title" hidden>
+              <div class="section-head">
+                <h2 id="pose-title">YAM pose</h2>
+                <span id="pose-status"></span>
+              </div>
+              <dl id="pose-values" hidden>
+                <dt>Joint angles</dt><dd id="pose-joints"></dd>
+                <dt>Estimated TCP · base XYZ</dt><dd id="pose-xyz"></dd>
+                <dt>Estimated orientation · WXYZ</dt><dd id="pose-quat"></dd>
+                <dt>Closest model joint limit</dt><dd id="pose-limit"></dd>
+              </dl>
+              <figure class="pose-view" id="pose-view" hidden>
+                <div class="pose-view-controls">
+                  <figcaption>Model preview</figcaption>
+                  <label>Angle
+                    <select id="pose-angle">
+                      <option value="oblique">Oblique</option>
+                      <option value="side">Side</option>
+                      <option value="above">Overhead</option>
+                    </select>
+                  </label>
+                </div>
+                <img id="pose-image" alt="Nominal YAM model at the measured joint angles. Blue dot marks the estimated TCP." />
+              </figure>
+            </section>
           </section>
           <section class="policy" aria-labelledby="policy-title">
             <div class="section-head">

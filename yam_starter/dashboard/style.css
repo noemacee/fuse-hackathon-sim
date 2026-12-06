@@ -154,7 +154,8 @@ button:hover:not(:disabled) {
   font-weight: 660;
   letter-spacing: -0.025em;
 }
-.section-head > span {
+.section-head > span,
+.section-head > a {
   color: var(--muted);
   font-size: 11px;
 }
@@ -163,6 +164,30 @@ button:hover:not(:disabled) {
   grid-template-columns: 1fr 1fr;
   gap: 9px;
 }
+.pose-panel {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.pose-panel dl {
+  display: grid;
+  grid-template-columns: minmax(120px, max-content) minmax(0, 1fr);
+  gap: 7px 12px;
+  margin: 0;
+  font-size: 12px;
+}
+.pose-panel dt { color: var(--muted); }
+.pose-panel dd { margin: 0; font-variant-numeric: tabular-nums; }
+.pose-view { margin: 15px 0 0; }
+.pose-view-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+.pose-view-controls label { display: flex; align-items: center; gap: 7px; }
+.pose-view img { display: block; width: 100%; border-radius: 10px; background: #eef0f3; }
 .feeds figure {
   margin: 0;
   min-width: 0;
@@ -186,6 +211,7 @@ button:hover:not(:disabled) {
 .image img:not([src]) {
   display: none;
 }
+.image img.rotate-camera { transform: rotate(180deg); }
 .image img[src] + .no-feed {
   display: none;
 }

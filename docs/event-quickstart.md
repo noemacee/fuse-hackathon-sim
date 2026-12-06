@@ -93,6 +93,36 @@ On your laptop, open <http://127.0.0.1:18765/>. With the real factory, the probe
 
 ## 1. Rehearse from this copy
 
+### Show the official simulator in our dashboard
+
+Keep the two repositories in separate checkouts. From the official checkout's `sim` directory, run the setup in [the official simulation guide](https://github.com/fuse-energy/hackathon-base/blob/main/setup/3-sim.md).
+
+~~~sh
+scripts/station.sh install --sim
+scripts/station.sh check --sim
+scripts/station.sh sim
+~~~
+
+With the official simulator listening on port 8098, open a second terminal in this repo:
+
+~~~sh
+uv sync --locked --group sim
+uv run --locked --group sim python -m yam_starter.console --sim tools.official_fuse_preview:sim --preview-hz 4
+~~~
+
+Select **Sim** at <http://127.0.0.1:8765/> to see the official top and wrist images. **Official sim controls** opens the organizer's page on port 8098 for simulator commands. The bridge reads the two image streams. The assembly policy still needs to be ported to the official task.
+
+On the event Mac with FFmpeg and Homebrew libusb already installed, use this command to also show the USB cameras and the read-only YAM pose under **Real**:
+
+~~~sh
+uv sync --locked --group sim --group mac-preview
+uv run --locked --group sim --group mac-preview python -m yam_starter.console --sim tools.official_fuse_preview:sim --real tools.mac_camera_preview:real --preview-hz 4
+~~~
+
+Stop this dashboard before handing its USB cameras or Candlelight adapter to another process. The Real view shows measured joint angles and a nominal tool pose. Verify joint zeros and the mounted tool offset against a physical reference before using that pose for control.
+
+### Rehearse with the built-in practice scene
+
 Run from the project root. The baseline and saved recovery run locally with no model call.
 
 ```sh

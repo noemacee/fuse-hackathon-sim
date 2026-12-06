@@ -45,6 +45,8 @@ class Session:
         self.motion_changed = Condition(self.lock)
         self.jobs = Queue()
         self.frames = {}
+        self.pose_images = {}
+        self.pose_view_index = 0
         self.frame_index = 0
         self.state = {
             "mode": "sim", "profile": "nominal", "sensor": "rgb", "status": "ready",
@@ -54,7 +56,7 @@ class Session:
             "recovery_from": None, "recovery_step": None,
             "station_kind": "Actuator-driven pickup and insertion" if sim is None else "Simulator adapter",
             "scenario": scenario if sim is None else "assembly", "last_contact": None, "alignment": None,
-            "pickup": None,
+            "pickup": None, "live_pose": None, "camera_rotation_deg": 0, "control_page": None,
             "contact_test": contact_test,
             "supports_contact": sim is None,
             "speed": 0.5,
@@ -76,6 +78,7 @@ class Session:
     def clear_frames(self):
         with self.camera_changed:
             self.frames = {}
+            self.pose_images = {}
             self.state["frame"] = 0
             self.frame_index += 1
             self.camera_changed.notify_all()
@@ -124,8 +127,10 @@ class Session:
                     raise ValueError("Unknown station.")
                 state.update(mode=mode, calibration=None, completed=0, phase=None, step=None,
                              recovery=None, recovery_from=None, recovery_step=None, frame=0, message="", sensor="rgb",
-                             last_contact=None, alignment=None, pickup=None)
+                             last_contact=None, alignment=None, pickup=None, live_pose=None,
+                             camera_rotation_deg=0, control_page=None)
                 self.frames = {}
+                self.pose_images = {}
                 self.frame_index += 1
                 self.camera_changed.notify_all()
             elif command == "setup":
@@ -275,9 +280,23 @@ class Session:
 
         with factory() as (station, bounds, steps):
             steps = tuple(steps)
+            allowed = allowed and not getattr(station, "preview_only", False)
             self.assign(can_run=allowed, steps=[step.name for step in steps],
-                        station_kind="Hardware adapter" if is_real else "Simulator adapter")
+                        camera_rotation_deg=getattr(station, "preview_rotation_deg", 0) if is_real else 0,
+                        control_page=getattr(station, "control_page", None),
+                        station_kind=getattr(station, "station_kind",
+                                             "Hardware adapter" if is_real else "Simulator adapter"))
             self.publish(station, force=True)
+            preview_pose = getattr(station, "preview_pose", None)
+            if is_real and callable(preview_pose):
+                pose = preview_pose()
+                preview_views = getattr(station, "preview_pose_views", None)
+                images = preview_views(pose) if callable(preview_views) else {}
+                with self.lock:
+                    if self.pose_images is not images:
+                        self.pose_images = images
+                        self.pose_view_index += 1
+                    self.state["live_pose"] = dict(pose, view_revision=self.pose_view_index if images else None)
             try:
                 if command == "run" and allowed:
                     runner = Runner(station, bounds, sensor_mode=settings["sensor"], advisor=self.advisor,
@@ -379,6 +398,10 @@ class Handler(BaseHTTPRequestHandler):
             with self.session.lock:
                 frame = self.session.frames.get(path.rsplit("/", 1)[-1])
             self.respond(200, frame, "image/jpeg") if frame else self.emit_json({"error": "No camera frame."}, 404)
+        elif path in {"/pose/oblique", "/pose/side", "/pose/above"}:
+            with self.session.lock:
+                frame = self.session.pose_images.get(path.rsplit("/", 1)[-1])
+            self.respond(200, frame, "image/jpeg") if frame else self.emit_json({"error": "No live pose view."}, 404)
         elif path in {"/", "/style.css", "/app.js"}:
             filename, content_type = {
                 "/": ("index.html", "text/html"), "/style.css": ("style.css", "text/css"),
@@ -419,6 +442,8 @@ def main(argv=None):
     parser.add_argument("--sim", help="Event simulator context-manager factory, in module:factory form")
     parser.add_argument("--real", help="Event station context-manager factory, in module:factory form")
     parser.add_argument("--allow-hardware-motion", action="store_true")
+    parser.add_argument("--preview-hz", type=int, choices=range(1, 16), metavar="1-15",
+                        help="Refresh rate for a connected real preview")
     parser.add_argument("--gripper-open-mm", type=float, default=60.)
     parser.add_argument("--gripper-closed-mm", type=float, default=0.)
     parser.add_argument("--contact-jams", type=int, choices=(0, 1, 2), default=1)
@@ -454,10 +479,12 @@ def main(argv=None):
         try:
             while True:
                 try:
-                    command = session.jobs.get(timeout=.9)
+                    timeout = 1 / args.preview_hz if args.preview_hz else .9
+                    command = session.jobs.get(timeout=timeout)
                 except Empty:
                     state = session.snapshot()
-                    if state["mode"] == "real" and session.real is not None and state["status"] in {"ready", "observe-only"}:
+                    connected = session.real if state["mode"] == "real" else session.sim
+                    if connected is not None and state["status"] in {"ready", "observe-only"}:
                         session.process("preview")
                 else:
                     session.process(command)
