@@ -80,7 +80,7 @@ def _normals(angles):
     return normal, tangent
 
 
-def _score(image, candidates, radius_m, origin_m):
+def _score(image, candidates, radius_m, origin_m, interior_weight=.45):
     normal, tangent = _normals(candidates[:, 2, None] + (np.arange(6) + .5) * HEX_PERIOD)
     radius = radius_m * candidates[:, 3, None, None, None]
     edge = candidates[:, None, None, :2] + normal[:, :, None, :] * (np.cos(np.pi / 6) * radius)
@@ -96,16 +96,16 @@ def _score(image, candidates, radius_m, origin_m):
     face = np.median(inner, axis=(1, 2))
     interior_error = np.linalg.norm(inner - face[:, None, None, :], axis=-1)
     sides = (np.minimum(contrast, 55.) - .3 * np.minimum(interior_gradient, 55.)
-             - .45 * np.minimum(interior_error, 55.)).mean(axis=-1)
+             - interior_weight * np.minimum(interior_error, 55.)).mean(axis=-1)
     sides.sort(axis=1)
     return sides[:, 1:].mean(axis=1)
 
 
-def _edge_profiles(image, candidate, radius_m, origin_m):
+def _edge_profiles(image, candidate, radius_m, origin_m, edge_search_m=.0018):
     normal, tangent = _normals(candidate[2] + (np.arange(6) + .5) * HEX_PERIOD)
     apothem = radius_m * np.cos(np.pi / 6)
     along = np.linspace(-.31, .31, 9) * radius_m
-    offsets = np.linspace(-.0018, .0018, 25)
+    offsets = np.linspace(-edge_search_m, edge_search_m, 25)
     edge = candidate[:2] + normal[:, None, :] * (apothem * candidate[3])
     edge = edge + tangent[:, None, :] * along[None, :, None]
     points = edge[:, :, None, :] + normal[:, None, None, :] * offsets[None, None, :, None]
@@ -113,8 +113,8 @@ def _edge_profiles(image, candidate, radius_m, origin_m):
     return _sample(image, uv), normal, along, offsets, apothem
 
 
-def _refine(image, candidate, radius_m, origin_m):
-    strips, normal, along, offsets, apothem = _edge_profiles(image, candidate, radius_m, origin_m)
+def _refine(image, candidate, radius_m, origin_m, edge_search_m=.0018):
+    strips, normal, along, offsets, apothem = _edge_profiles(image, candidate, radius_m, origin_m, edge_search_m)
     contrast = np.linalg.norm(strips[:, 2:] - strips[:, :-2], axis=-1)
     strength = contrast.max(axis=1)
     usable = strength > 2.
@@ -164,6 +164,28 @@ def _refine_gripped_head(image, candidate, radius_m, origin_m, yaw_hint_rad):
     return fitted
 
 
+def fit_planar_hex(image, radius_m, origin_m, offsets, angles, scales, fine_scales,
+                   *, minimum_score=13., interior_weight=.45, edge_search_m=.0018, grip_yaw=None):
+    """Fit the six edges in an RGB image sampled on the GRID_M plane."""
+    grid = np.array(list(product(offsets, offsets, angles, scales)))
+    scores = _score(image, grid, radius_m, origin_m, interior_weight)
+    best = grid[scores.argmax()]
+    shift = np.arange(-3, 4) * GRID_M
+    grid = best + np.array(list(product(shift, shift, np.deg2rad(np.arange(-5., 5.1, 1.)), fine_scales)))
+    scores = _score(image, grid, radius_m, origin_m, interior_weight)
+    best = int(scores.argmax())
+    if scores[best] < minimum_score:
+        raise Failed("RGB could not resolve a hex head near the expected location")
+    candidate = grid[best]
+    try:
+        return _refine(image, candidate, radius_m, origin_m, edge_search_m), "full_outline", float(scores[best])
+    except Failed:
+        if grip_yaw is None:
+            raise
+        fit = _refine_gripped_head(image, candidate, radius_m, origin_m, grip_yaw)
+        return fit, "grip_constrained", float(scores[best])
+
+
 def observe_hex_head(frame: Frame, prior, *, radius_m: float, estimate_height: bool = False,
                      yaw_hint_rad: float | None = None) -> TipObservation:
     """Fit a horizontal hex face near a calibrated 3D search prior."""
@@ -182,24 +204,9 @@ def observe_hex_head(frame: Frame, prior, *, radius_m: float, estimate_height: b
     scales = 1. + np.linspace(-.06, .06, 5) if estimate_height else (1.,)
     angles = (np.deg2rad(np.arange(0., 60., 5.)) if yaw_hint_rad is None else
               yaw_hint_rad + np.deg2rad(np.arange(-6., 7., 3.)))
-    grid = np.array(list(product(planar, planar, angles, scales)))
-    scores = _score(image, grid, radius_m, offsets[0])
-    best = grid[scores.argmax()]
-    shift = np.arange(-3, 4) * .00025
     finer_scales = np.arange(-3, 4) * .008 if estimate_height else (0.,)
-    grid = best + np.array(list(product(shift, shift, np.deg2rad(np.arange(-5., 5.1, 1.)), finer_scales)))
-    scores = _score(image, grid, radius_m, offsets[0])
-    if scores.max() < 13.:
-        raise Failed("RGB could not resolve a hex head near the expected location")
-    candidate = grid[scores.argmax()]
-    method = "full_outline"
-    try:
-        fit = _refine(image, candidate, radius_m, offsets[0])
-    except Failed:
-        if yaw_hint_rad is None or not estimate_height:
-            raise
-        fit = _refine_gripped_head(image, candidate, radius_m, offsets[0], yaw_hint_rad)
-        method = "grip_constrained"
+    fit, method, _ = fit_planar_hex(image, radius_m, offsets[0], planar, angles, scales, finer_scales,
+                                   grip_yaw=yaw_hint_rad if estimate_height else None)
     dx, dy, angle, scale = fit
     on_plane = prior + [dx, dy, 0.]
     pixel = _project(frame, on_plane)

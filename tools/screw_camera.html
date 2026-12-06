@@ -1,0 +1,364 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Screw recognition</title>
+<script>
+  if (location.protocol === "file:") location.replace("http://127.0.0.1:8766/");
+</script>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 900px; padding: 28px; color: #1d1d1f; font: 16px system-ui, sans-serif; }
+  h1 { font-size: 28px; margin: 0 0 12px; }
+  p { line-height: 1.5; }
+  button, input, select { padding: 8px 12px; font: inherit; border: 1px solid #c8c8ce; border-radius: 8px; background: white; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; opacity: .55; }
+  .controls { display: flex; flex-wrap: wrap; gap: 8px; margin: 14px 0; }
+  .view { position: relative; background: #f4f4f6; border-radius: 12px; overflow: hidden; }
+  #preview { width: 100%; display: block; touch-action: none; }
+  #overlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .view.selecting { cursor: crosshair; }
+  #result { min-height: 24px; font-weight: 600; }
+</style>
+<h1>Screw recognition</h1>
+<p>Keep the screw inside the preview. Use Adjust crop to leave your trackpad and hands outside it.</p>
+<div class="controls">
+  <select id="camera" aria-label="Camera"><option value="">Default camera</option></select>
+  <button id="start">Enable camera</button>
+  <button id="crop" disabled>Adjust crop</button>
+  <button id="empty" disabled>Capture empty view</button>
+  <input id="name" aria-label="Asset name" value="Screw 1" maxlength="60">
+  <button id="save" disabled>Save reference</button>
+  <button id="match" disabled>Start matching</button>
+  <button id="head" disabled>Track socket flats</button>
+</div>
+<div class="view">
+  <video id="video" autoplay playsinline muted hidden></video>
+  <canvas id="preview" hidden></canvas>
+  <canvas id="overlay"></canvas>
+</div>
+<p id="result" role="status">Enable the camera to begin.</p>
+<p id="bank"></p>
+<script>
+  const get = id => document.getElementById(id);
+  const video = get("video");
+  const preview = get("preview");
+  const overlay = get("overlay");
+  const snapshot = document.createElement("canvas");
+  const context = overlay.getContext("2d");
+  const previewContext = preview.getContext("2d");
+  const fullView = [0, 0, 1, 1];
+  let crop = [.15, 0, .70, .72];
+  let selecting = false, dragStart, dragEnd, capturePending = false, cameraPending = false;
+  let background, matching = false, generation = 0, savedCount = 0;
+  let headTracking = false;
+  function show(message) { get("result").textContent = message; }
+  function controls() {
+    const ready = !preview.hidden;
+    get("start").disabled = capturePending || cameraPending;
+    get("crop").disabled = !ready || capturePending;
+    get("empty").disabled = !ready || selecting || capturePending;
+    get("save").disabled = !background || selecting || capturePending;
+    get("match").disabled = !background || !savedCount || selecting || capturePending;
+    get("head").disabled = !ready || selecting || capturePending;
+  }
+  async function refreshBank() {
+    const entries = await (await fetch("/bank")).json();
+    savedCount = entries.length;
+    get("bank").textContent = entries.length ? "Asset bank · " + [...new Set(entries)].join(", ") : "Asset bank is empty";
+    controls();
+  }
+  async function cameraOptions() {
+    const previous = get("camera").value;
+    const devices = (await navigator.mediaDevices.enumerateDevices()).filter(device => device.kind === "videoinput" && device.deviceId);
+    get("camera").replaceChildren(new Option("Default camera", ""),
+      ...devices.map((device, index) => new Option(device.label || "Camera " + (index + 1), device.deviceId)));
+    if (devices.some(device => device.deviceId === previous)) get("camera").value = previous;
+  }
+  function stopMatching() {
+    matching = false;
+    headTracking = false;
+    generation++;
+    get("match").textContent = "Start matching";
+    get("head").textContent = "Track socket flats";
+    context.clearRect(0, 0, overlay.width, overlay.height);
+  }
+  get("start").onclick = async () => {
+    cameraPending = true;
+    stopMatching();
+    background = null;
+    preview.hidden = true;
+    cropMode(false);
+    video.srcObject?.getTracks().forEach(track => track.stop());
+    try {
+      const selected = get("camera").value;
+      video.srcObject = await navigator.mediaDevices.getUserMedia({audio: false, video: {
+        width: {ideal: 1280}, height: {ideal: 720}, ...(selected ? {deviceId: {exact: selected}} : {})
+      }});
+      await video.play();
+      await cameraOptions();
+      get("camera").value = video.srcObject.getVideoTracks()[0].getSettings().deviceId || "";
+      preview.hidden = false;
+      show("Camera ready. Clear the cropped view, then capture it.");
+    } catch (error) {
+      show("Camera unavailable · " + error.message);
+    } finally {
+      cameraPending = false;
+      controls();
+    }
+  };
+  function paint(canvas, ctx, region) {
+    const [x, y, width, height] = region;
+    const sourceWidth = video.videoWidth * width;
+    const sourceHeight = video.videoHeight * height;
+    const scale = Math.min(1, 960 / sourceWidth);
+    const outputWidth = Math.round(sourceWidth * scale);
+    const outputHeight = Math.round(sourceHeight * scale);
+    if (canvas.width !== outputWidth) canvas.width = outputWidth;
+    if (canvas.height !== outputHeight) canvas.height = outputHeight;
+    ctx.drawImage(video, x * video.videoWidth, y * video.videoHeight, sourceWidth, sourceHeight,
+      0, 0, outputWidth, outputHeight);
+  }
+  function previewLoop() {
+    if (!preview.hidden && video.readyState >= 2) {
+      paint(preview, previewContext, selecting ? fullView : crop);
+      if (selecting) {
+        const [x, y, w, h] = dragStart && dragEnd ? rectangle(dragStart, dragEnd) : crop;
+        previewContext.strokeStyle = "#48ed8a";
+        previewContext.lineWidth = 3;
+        previewContext.strokeRect(x * preview.width, y * preview.height, w * preview.width, h * preview.height);
+      }
+    }
+    requestAnimationFrame(previewLoop);
+  }
+  function frame() {
+    paint(snapshot, snapshot.getContext("2d"), crop);
+    return snapshot.toDataURL("image/jpeg", .9).split(",")[1];
+  }
+  function rectangle([x1, y1], [x2, y2]) {
+    return [Math.min(x1, x2), Math.min(y1, y2), Math.abs(x1 - x2), Math.abs(y1 - y2)];
+  }
+  function pointer(event) {
+    const bounds = preview.getBoundingClientRect();
+    return [(event.clientX - bounds.left) / bounds.width, (event.clientY - bounds.top) / bounds.height]
+      .map(value => Math.max(0, Math.min(1, value)));
+  }
+  function cropMode(active) {
+    selecting = active;
+    dragStart = dragEnd = null;
+    preview.parentElement.classList.toggle("selecting", active);
+    get("crop").textContent = active ? "Cancel crop" : "Adjust crop";
+    controls();
+  }
+  get("crop").onclick = () => {
+    stopMatching();
+    cropMode(!selecting);
+    show(selecting ? "Drag a rectangle around the area where you’ll place the screw." : "Crop unchanged.");
+  };
+  preview.onpointerdown = event => {
+    if (!selecting || event.button !== 0) return;
+    preview.setPointerCapture(event.pointerId);
+    dragStart = dragEnd = pointer(event);
+  };
+  preview.onpointermove = event => {
+    if (dragStart) dragEnd = pointer(event);
+  };
+  preview.onpointercancel = () => { dragStart = dragEnd = null; };
+  preview.onpointerup = event => {
+    if (!dragStart) return;
+    const region = rectangle(dragStart, pointer(event));
+    if (region[2] < .1 || region[3] < .1) {
+      dragStart = dragEnd = null;
+      show("Drag a larger rectangle.");
+      return;
+    }
+    crop = region;
+    background = null;
+    cropMode(false);
+    show("Crop applied. Capture the empty cropped view.");
+  };
+  async function countdown() {
+    for (const seconds of [2, 1]) {
+      show("Capturing in " + seconds + "…");
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+  }
+  get("empty").onclick = async () => {
+    stopMatching();
+    capturePending = true;
+    controls();
+    try {
+      await countdown();
+      background = frame();
+      show("Captured. Place the screw sideways in the cropped view.");
+    } finally {
+      capturePending = false;
+      controls();
+    }
+  };
+  async function send(path, method) {
+    const reply = await fetch(path, {method, headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({frame: frame(), background, name: get("name").value})});
+    const data = await reply.json();
+    if (!reply.ok) {
+      const error = new Error(data.error || "Camera request failed.");
+      error.outline = data.outline;
+      throw error;
+    }
+    return data;
+  }
+  get("save").onclick = async () => {
+    stopMatching();
+    capturePending = true;
+    controls();
+    try {
+      await countdown();
+      const {saved, outline} = await send("/save", "POST");
+      if (outline) drawOutline(outline, "#48ed8a");
+      await refreshBank();
+      show("Saved " + saved + ". Move or rotate it, then start matching.");
+    } catch (error) {
+      if (error.outline) drawOutline(error.outline, "#ffad33");
+      show(error.message);
+    } finally {
+      capturePending = false;
+      controls();
+    }
+  };
+  function drawOutline(outline, color) {
+    overlay.width = snapshot.width;
+    overlay.height = snapshot.height;
+    context.strokeStyle = color;
+    context.lineWidth = 3;
+    context.beginPath();
+    outline.forEach(([x, y], i) => i ? context.lineTo(x, y) : context.moveTo(x, y));
+    context.closePath();
+    context.stroke();
+  }
+  function draw(data) {
+    drawOutline(data.outline, "#48ed8a");
+    if (data.shaft_angle === null) return;
+    const [x, y] = data.center;
+    const angle = data.shaft_angle * Math.PI / 180;
+    const dx = 35 * Math.cos(angle), dy = 35 * Math.sin(angle);
+    context.beginPath();
+    context.moveTo(x - dx, y - dy);
+    context.lineTo(x + dx, y + dy);
+    context.stroke();
+  }
+  async function matchOnce(active) {
+    try {
+      const data = await send("/match", "PUT");
+      if (!matching || active !== generation) return;
+      draw(data);
+      const angle = data.shaft_angle === null ? "shaft angle unavailable" :
+        "shaft " + Math.round(data.shaft_angle) + "° in the image";
+      show(data.name + " · shape overlap " + Math.round(data.score * 100) + "% · " + angle);
+    } catch (error) {
+      if (!matching || active !== generation) return;
+      if (error.outline) drawOutline(error.outline, "#ffad33");
+      else context.clearRect(0, 0, overlay.width, overlay.height);
+      show(error.message);
+    }
+    setTimeout(() => { if (matching && active === generation) matchOnce(active); }, 220);
+  }
+  get("match").onclick = () => {
+    if (matching) { stopMatching(); show("Matching paused."); return; }
+    stopMatching();
+    matching = true;
+    get("match").textContent = "Pause matching";
+    matchOnce(++generation);
+  };
+  get("head").onclick = () => {
+    const active = headTracking;
+    stopMatching();
+    if (active) {
+      show("Head tracking paused.");
+      return;
+    }
+    headTracking = true;
+    get("head").textContent = "Pause head tracking";
+    show("Searching for the socket and rim.");
+    trackHead(++generation, null, 0);
+  };
+  function approximateIntrinsics() {
+    const [x, y, width, height] = crop;
+    return [
+      snapshot.width / (2 * width * Math.tan(Math.PI / 6)),
+      snapshot.width * (.5 - x) / width,
+      snapshot.height * (.5 - y) / height
+    ];
+  }
+  function drawHead(data) {
+    drawOutline(data.rim, "#44dcff");
+    context.lineWidth = 2;
+    context.beginPath();
+    data.hex.forEach(([x, y], i) => i ? context.lineTo(x, y) : context.moveTo(x, y));
+    context.closePath();
+    context.stroke();
+    const [[x, y], ...tips] = data.axes;
+    const colors = ["#ff625e", "#48ed8a", "#449dff"];
+    context.font = "bold 15px system-ui";
+    tips.forEach(([u, v], i) => {
+      context.strokeStyle = context.fillStyle = colors[i];
+      context.lineWidth = 3;
+      context.beginPath();
+      context.moveTo(x, y);
+      context.lineTo(u, v);
+      context.stroke();
+      context.fillText(["X", "Y", "N"][i], u + 5, v - 3);
+    });
+    if (data.alternate_normal_axis) {
+      const [[a, b], [u, v]] = data.alternate_normal_axis;
+      context.strokeStyle = "#449dff";
+      context.setLineDash([4, 4]);
+      context.beginPath();
+      context.moveTo(a, b);
+      context.lineTo(u, v);
+      context.stroke();
+      context.setLineDash([]);
+    }
+    context.strokeStyle = "#ffb43e";
+    context.lineWidth = 4;
+    for (const [[x1, y1], [x2, y2]] of data.flats) {
+      context.beginPath();
+      context.moveTo(x1, y1);
+      context.lineTo(x2, y2);
+      context.stroke();
+    }
+  }
+  async function trackHead(active, previous, streak) {
+    let nextPose = null;
+    let nextStreak = 0;
+    try {
+      const image = frame();
+      const reply = await fetch("/head", {
+        method: "PUT", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({frame: image, previous, intrinsics: approximateIntrinsics()})
+      });
+      const data = await reply.json();
+      if (active !== generation || !headTracking) return;
+      if (!reply.ok) throw new Error(data.error);
+      nextPose = {corners: data.corners, normal_camera: data.normal_camera, selected_flat: data.selected_flat};
+      nextStreak = streak + 1;
+      if (nextStreak >= 2) {
+        drawHead(data);
+        const status = data.alternate_normal_axis ? "Two plausible tilt directions (solid and dashed blue)" :
+          "Approximate tilt " + Math.round(data.tilt_deg) + "° · N points out of the head";
+        show("Flat normal " + (Math.round(data.flat_yaw_deg) % 60) + "° (mod 60°) · " + status);
+      }
+    } catch (error) {
+      if (active !== generation) return;
+      context.clearRect(0, 0, overlay.width, overlay.height);
+      show(error.message);
+    }
+    setTimeout(() => {
+      if (active === generation && headTracking) trackHead(active, nextPose, nextStreak);
+    }, 85);
+  }
+  navigator.mediaDevices?.enumerateDevices().then(cameraOptions).catch(() => {});
+  if (location.protocol !== "file:") refreshBank().catch(error => show(error.message));
+  requestAnimationFrame(previewLoop);
+</script>
+</html>

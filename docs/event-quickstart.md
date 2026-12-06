@@ -35,6 +35,7 @@ For the wheel installation, replace `uv run --offline --locked --group sim pytho
 - [ ] **Read the task and score sheet.** Pick one high-value placement with a visible seated state. Identify any part the fixture must hold in place.
 - [ ] **Open both RGB feeds.** Check measured TCP pose, jaw feedback, any effort or force signal, and the native stop behavior. Save paired images and measured poses at stationary views.
 - [ ] **Check frames at the work surface.** Use the printed tags and [camera calibration recipe](adapt-peg-insertion.md#apriltag-camera-and-fixture-recipe). Hover over one hole and check the projected hole center and jaw direction from two wrist poses.
+- [ ] **Check the grasp feature.** Use the [RGB orientation recipe](adapt-peg-insertion.md#reuse-the-rgb-orientation-fit) to choose the part feature and verify its angle from the wrist view before closing.
 - [ ] **Qualify pickup before contact.** Close on the actual grasp feature, confirm the grip after lift, and confirm it again after transfer.
 - [ ] **Qualify one insertion.** With usable contact feedback, run a guarded descent. Capture an empty hole, a seated part, and a shallow seat. Before chaining placements, check that the RGB verifier advances only on the seated example.
 

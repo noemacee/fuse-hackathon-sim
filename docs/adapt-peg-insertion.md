@@ -51,6 +51,32 @@ For camera preview in the built-in Fuse workcell, run `uv run --locked --group s
 2. Center the held peg over the hole with wrist RGB and descend under a force guard. On a rim hit, unload and reposition for a bounded probe grid, or regulate axial load during a force-guided spiral. Check the measured TCP after a lateral probe before descending. After a withdrawal, reacquire the held tip in wrist RGB before retrying. Stop if grip is lost, the tip position cannot be verified, or the search leaves its local range.
 3. Release once the peg is guided and the jaws can clear the fixture. Retreat for a fresh top and wrist view, triangulate the tip, and check its lateral position and seated height against the assigned slot. Advance only after that check passes.
 
+### Reuse the RGB orientation fit
+
+1. **Choose the feature the tool engages.** For each part, record the view or fixture that exposes it, its measured dimensions and face height, the shape to fit, and the symmetry period. Define the tool axis from the planned contact, such as the normal to a pair of flats. Measure only the degrees of freedom the operation needs.
+2. **Locate, approach, and rectify.** Use top RGB or a registered rack slot for the search area. Move the wrist to a taught inspection pose close to face-on and let it settle. Rectify the feature plane with the calibrated camera and TCP transforms. The Mac demo uses a fitted round rim to normalize the image patch.
+3. **Fit the task feature.** Use coarse-to-fine search over center and orientation, followed by local refinement against edge evidence in the source image. Search one symmetry period and choose the nearest reachable equivalent tool angle. For hexes, reuse [the shared planar hex fit](../yam_starter/hex_rgb.py). For the internal hex with a round outer head, reuse [the socket detector](../tools/screw_head_pose.py) as a worked example.
+4. **Verify before motion.** Overlay the fitted feature and the intended tool axis in the original RGB frame. Require enough independently observed edges and agreement across fresh frames. If glare, tilt, or occlusion prevents a fit, move to a second inspection pose or return to the taught view. If a grasp follows, confirm the part stays put during a small lift.
+
+| Object feature | Local fit | Rotation to use |
+| --- | --- | --- |
+| External hex head | Fit the outer six edges | Align the jaw-closing axis to opposing flats, modulo 60° |
+| Internal hex socket | Locate the head rim and fit the recessed six edges | Align the bit to the socket, modulo 60° |
+| Round head, pin, or bore | Fit its circle in the rectified plane | Use the center and the known approach axis for a round grasp or insertion |
+| Square or rectangular face | Fit the perimeter lines and their intersections | Align to the chosen face, modulo 90° for an interchangeable square or 180° for a rectangle |
+| Keyed or slotted part | Fit the part outline and visible key or slot | Use the key direction. A straight slot with identical ends repeats every 180° |
+
+Qualify one part at a time. Test known rotations across one symmetry period, then repeat with offsets, tilted views, glare, partial occlusion, and the wrong part. Record angular error modulo symmetry, center error, and rejected frames. Use MuJoCo poses for scoring and independently measured angles for the real-camera check. Set the hardware acceptance limits from the actual jaw or bit clearance.
+
+~~~sh
+uv run --locked --group sim python -m tools.check_socket_angles
+uv run --locked python -m tools.screw_camera --port 8766
+~~~
+
+The MuJoCo check writes the overlay and angle errors to `outputs/inner-socket-angles/`. In the Mac demo at <http://127.0.0.1:8766/>, select **Enable camera** and **Track socket flats**. Rotate the head-up screw in view. Cyan shows the fit and orange shows the selected pair of flats. The demo's approximate camera intrinsics support an overlay check. Use measured intrinsics and hand–eye calibration to command a robot.
+
+For the example screw, six of six tested rotations passed straight on and at 15° camera tilt. Three of six fit at 25°, and the fit rejected all six at 40°. Use those results to plan the inspection pose for this screw. Qualify the angle range again for each new part.
+
 ## 4. Qualify before chaining
 
 Run the same placement in the nominal and shifted fixtures. Then try an occupied hole, a shallow seat, and a small lateral miss. Record which corrections seat the peg and which conditions stop the run. Use simulator object poses to score the result after execution. Chain more placements once every handoff depends on fresh RGB verification.
