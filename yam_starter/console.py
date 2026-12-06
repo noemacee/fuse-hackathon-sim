@@ -13,6 +13,7 @@ from time import monotonic
 import cv2
 
 from .__main__ import load_factory
+from .brass_pickup import PART_NAME, open_brass_pickup, run_brass_pickup
 from .core import Runner
 from .contact_trial import (
     DIAGONAL_ALIGNMENT_OFFSET, FINE_ALIGNMENT_OFFSET, RECOVERY_ROD, Y_ALIGNMENT_OFFSET, open_contact_trial,
@@ -50,7 +51,8 @@ class Session:
         self.frame_index = 0
         self.state = {
             "mode": "sim", "profile": "nominal", "sensor": "rgb", "status": "ready",
-            "can_run": True, "steps": ["Tie Rod 01"] if sim is None and scenario == "contact" else self.sim_steps(),
+            "can_run": True, "steps": [PART_NAME] if scenario == "brass_pickup" else (
+                ["Tie Rod 01"] if sim is None and scenario == "contact" else self.sim_steps()),
             "completed": 0, "phase": None, "step": None,
             "frame": 0, "calibration": None, "recovery": None, "message": "", "advisor": model,
             "recovery_from": None, "recovery_step": None,
@@ -137,7 +139,7 @@ class Session:
                 profile = payload.get("profile", state["profile"])
                 sensor = payload.get("sensor", state["sensor"])
                 scenario = payload.get("scenario", state["scenario"])
-                if profile not in PROFILE_NAMES or sensor not in {"rgb", "depth"} or scenario not in {"assembly", "contact"}:
+                if profile not in PROFILE_NAMES or sensor not in {"rgb", "depth"} or scenario not in {"assembly", "contact", "brass_pickup"}:
                     raise ValueError("Unknown calibration profile or perception mode.")
                 if state["mode"] == "real" and "profile" in payload:
                     raise ValueError("The hardware calibration comes from its adapter.")
@@ -236,6 +238,17 @@ class Session:
             self.publish(station, force=True)
             self.wait_for_simulation()
             next_frame = monotonic() + 1 / (SIM_VIEW_HZ * self.snapshot()["speed"])
+
+        if settings["scenario"] == "brass_pickup":
+            with open_brass_pickup(settings["profile"], on_pose=on_pose) as (station, part):
+                self.assign(can_run=True, steps=[PART_NAME], station_kind="Brass electrode pickup")
+                self.publish(station, force=True)
+                if command == "run":
+                    report = run_brass_pickup(station, part, partial(self.phase, station))
+                    self.assign(status="complete" if report["passed"] else "blocked")
+                else:
+                    self.assign(status="ready")
+            return
 
         contact = settings["scenario"] == "contact"
         opener = open_contact_trial if contact else open_workcell
@@ -447,7 +460,7 @@ def main(argv=None):
     parser.add_argument("--gripper-open-mm", type=float, default=60.)
     parser.add_argument("--gripper-closed-mm", type=float, default=0.)
     parser.add_argument("--contact-jams", type=int, choices=(0, 1, 2), default=1)
-    parser.add_argument("--scenario", choices=("contact", "assembly"), default="contact")
+    parser.add_argument("--scenario", choices=("contact", "assembly", "brass_pickup"), default="contact")
     parser.add_argument("--contact-test", choices=(*CONTACT_TEST_OFFSETS, "jam_recovery"), default="fine_alignment")
     parser.add_argument("--recovery-model", help="Codex model id, for example gpt-6.2-astra")
     parser.add_argument("--recovery-effort", choices=("low", "medium", "high"))

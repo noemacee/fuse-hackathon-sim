@@ -78,6 +78,7 @@ class RodInsertion:
     release_tcp_clearance_m: float = 0.
     max_axial_grip_shift_m: float = MAX_LIFT_SLIP_M
     max_bore_core_ratio: float | None = None
+    pickup_lift_m: float | None = None
 
 
 CONTACT_RODS = {
@@ -273,12 +274,14 @@ class ContactStation(YamRehearsal):
             return check_grip_motion(before, head_in_tool(self), self.config)
 
         drift, twist = lift_to(check_z)
-        lift_drift, lift_twist = lift_to(TRANSFER_Z)
+        transfer_z = TRANSFER_Z if self.config.pickup_lift_m is None else tool[2] + self.config.pickup_lift_m
+        lift_drift, lift_twist = lift_to(transfer_z)
         return {"jaw_flat_error_deg": None if flat_error is None else float(np.rad2deg(flat_error)),
                 "lift_mm": 1000. * GRIP_CHECK_LIFT_M,
                 "head_shift_mm": 1000. * drift, "twist_deg": twist,
                 "closure_twist_deg": None if closure_twist is None else float(np.rad2deg(closure_twist)),
-                "transfer_height_head_shift_mm": 1000. * lift_drift, "transfer_height_twist_deg": lift_twist}
+                "transfer_height_head_shift_mm": 1000. * lift_drift, "transfer_height_twist_deg": lift_twist,
+                "total_lift_mm": float(1000. * (transfer_z - tool[2]))}
 
     def transfer_orientation(self, above_bore, approach, insertion_z):
         """Find the least-turn straight transfer with a reachable vertical insertion."""

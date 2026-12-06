@@ -234,3 +234,13 @@ The saved table-to-arm placement is a single-pose estimate. The Real tab is an o
 ```sh
 .venv/bin/python -m tools.build_official_asset_bank ../hackathon-base/sim outputs/official-asset-bank
 ```
+
+## Rehearse the brass electrode pickup
+
+Start the pickup graph on a separate port from the official-scene dashboard:
+
+```sh
+uv run --locked --group sim python -m yam_starter.console --scenario brass_pickup --port 8769
+```
+
+Open <http://127.0.0.1:8769/> and press **Start**. The practice scene uses the measured cap diameter and overall height, with simplified contact geometry. The policy fits the round cap from wrist RGB, checks both pad contacts, and verifies the grip with wrist RGB after a 35 mm lift. The rehearsal uses the starter team's contact simulator.
