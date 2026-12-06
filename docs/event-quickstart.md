@@ -176,3 +176,61 @@ uv run --offline --locked --group sim python -m tools.solve_apriltag_rig \
 ```
 
 The Desktop take-along kit already includes the example at `event-assets/apriltag-example/dataset.json`.
+
+## Match the official simulator to the live cameras
+
+Capture the printed 5 × 7 ChArUco board on a flat backing. Keep the mounts and camera modes fixed. Hold the board still at different image positions, distances, and tilts about both axes. Cover the edges as well as the center. Collect 12–20 distinct views per camera. Use `--role top` or `--role wrist` for separate captures in the same dataset directory.
+
+```sh
+.venv/bin/python -m tools.calibrate_official_rgb outputs/station-charuco --capture 180
+.venv/bin/python -m tools.calibrate_official_rgb outputs/station-charuco \
+  --fit outputs/station-cameras.json
+```
+
+This uses the overhead service's rotated 1920 × 1080 RGB and the ZED Mini's unrectified left 1280 × 720 RGB as delivered by the current streams. The fit prints reprojection error on unseen board views. Check those errors and visibly straight edges across the image before using the result. If you change the resolution, crop, rotation or focus, verify the calibration again.
+
+```sh
+OFFICIAL_SIM=../hackathon-base/sim
+"$OFFICIAL_SIM/.venv/bin/python" tools/run_calibrated_official_sim.py \
+  "$OFFICIAL_SIM" outputs/station-cameras.json --port 8108 --photographed-arm
+```
+
+`--photographed-arm` uses the white covers and black gripper from the photographed station and adds a collidable ZED Mini housing with an estimated bracket. The camera pose is loaded separately from the rig solve.
+
+In a second terminal, start the dashboard with the matched camera pair. It undistorts live RGB while keeping the fitted pinhole matrix and the stream's pixel orientation. The official simulation streams are 640 × 360 and use the corresponding scaled projection. Depth is optional and unused here.
+
+```sh
+YAM_OFFICIAL_SIM_URL=http://127.0.0.1:8108 \
+YAM_OFFICIAL_CAMERAS=outputs/station-cameras.json \
+  .venv/bin/python -m yam_starter.console --port 8767 \
+  --sim tools.official_fuse_preview:sim --real tools.official_fuse_preview:real --preview-hz 4
+```
+
+Measure the printed tag size for metric alignment. Use the [AprilTag recipe](adapt-peg-insertion.md#apriltag-camera-and-fixture-recipe) with a fixed board, raw images, their fitted intrinsics and distortion, and stationary wrist images paired with measured joint feedback. Compute the TCP poses from the official `yam_sim.kinematics.fk`. Once the rig solve passes its held-out checks, add `--rig outputs/station-rig.json` to the sim command to load `base_from_top` and `tcp_from_wrist` in the official arm base and grasp-site frames. Check the result against independent tag corners or measured fixture landmarks in both cameras at working distance.
+
+## Replay the saved station
+
+From the starter checkout, with the official simulator installed in `../hackathon-base/sim`:
+
+```sh
+OFFICIAL_SIM=../hackathon-base/sim
+STATION=event-assets/fuse-station
+"$OFFICIAL_SIM/.venv/bin/python" tools/run_calibrated_official_sim.py \
+  "$OFFICIAL_SIM" "$STATION/cameras.json" --table "$STATION/table.json" \
+  --native-preview "$STATION/native-preview-cameras.json" --port 8118 --photographed-arm
+```
+
+In a second terminal:
+
+```sh
+YAM_OFFICIAL_SIM_URL=http://127.0.0.1:8118 \
+YAM_SIM_NATIVE_CAMERAS=event-assets/fuse-station/native-preview-cameras.json \
+  .venv/bin/python -m yam_starter.console --port 8765 \
+  --sim tools.official_fuse_preview:sim --real tools.official_fuse_preview:real --preview-hz 4
+```
+
+The saved table-to-arm placement is a single-pose estimate. The Real tab is an observe-only preview of the official camera and arm services. To regenerate the asset bank with the measured midplane, bolt, main electrode and enclosure, run:
+
+```sh
+.venv/bin/python -m tools.build_official_asset_bank ../hackathon-base/sim outputs/official-asset-bank
+```

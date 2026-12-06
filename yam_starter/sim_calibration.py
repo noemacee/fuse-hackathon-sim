@@ -11,6 +11,55 @@ from scipy.spatial.transform import Rotation
 OPTICAL_AXES = np.diag([1., -1., -1.])
 
 
+def native_camera_rays(camera, size):
+    """Return pinhole rays for a native RGB frame, with the configured display roll."""
+    native = CameraCalibration.from_json(camera, "native RGB")
+    width, height = size
+    yy, xx = np.mgrid[:height, :width].astype(float)
+    pixels = np.stack((xx, yy), axis=-1)
+    pixels = (pixels + .5) * (np.asarray(native.resolution) / size) - .5
+    rotate = camera.get("rotate_180", False)
+    if rotate:
+        pixels = np.asarray(native.resolution) - 1 - pixels
+    optical = (pixels - native.intrinsics[:2, 2]) / native.intrinsics.diagonal()[:2]
+    k1, k2, p1, p2, k3 = camera["distortion"]
+    limit = float(camera.get("radial_limit", 2.0))
+
+    def radial(radius):
+        clipped = np.minimum(radius, limit)
+        squared = clipped**2
+        distorted = clipped * (1 + squared * (k1 + squared * (k2 + squared * k3)))
+        slope = 1 + 3*k1*limit**2 + 5*k2*limit**4 + 7*k3*limit**6
+        return distorted + np.maximum(radius - limit, 0.) * slope
+
+    rays = optical.copy()
+    for _ in range(4):
+        x, y = np.moveaxis(rays, -1, 0)
+        r2 = x*x + y*y
+        offset = np.stack((2*p1*x*y + p2*(r2 + 2*x*x), p1*(r2 + 2*y*y) + 2*p2*x*y), axis=-1)
+        centered = optical - offset
+        magnitude = np.linalg.norm(centered, axis=-1)
+        low, high = np.zeros_like(magnitude), np.full_like(magnitude, 3.)
+        for _ in range(21):
+            mid = (low + high) / 2
+            above = radial(mid) >= magnitude
+            low, high = np.where(above, low, mid), np.where(above, mid, high)
+        rays = centered * np.divide((low + high) / 2, magnitude, out=np.ones_like(magnitude), where=magnitude > 0)[..., None]
+    return -rays if rotate else rays
+
+
+def native_render_intrinsics(camera):
+    """Choose an oversized pinhole frustum containing the complete native image."""
+    resolution = np.asarray(camera["resolution_px"])
+    rays = native_camera_rays(camera, (100, 60))
+    low, high = rays.min(axis=(0, 1)), rays.max(axis=(0, 1))
+    focal = .96 * resolution / (high - low)
+    k = np.eye(3)
+    k[:2, :2] = np.diag(focal)
+    k[:2, 2] = (resolution - 1) / 2 - focal * (low + high) / 2
+    return k
+
+
 def numbers(values):
     return " ".join(f"{value:.12g}" for value in values)
 

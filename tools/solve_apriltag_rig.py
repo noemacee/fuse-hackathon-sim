@@ -52,6 +52,10 @@ def board_observation(image, camera, tags):
     matches = detect_board_corners(image, tags)
     points = np.vstack([tag_corners(tags[str(tag_id)]) for tag_id in matches])
     pixels = np.vstack(list(matches.values()))
+    return solve_board_pose(points, pixels, camera)
+
+
+def solve_board_pose(points, pixels, camera):
     intrinsics = np.asarray(camera["intrinsics"], dtype=float)
     distortion = np.asarray(camera.get("distortion", []), dtype=float)
     success, rvec, tvec = cv2.solvePnP(points, pixels, intrinsics, distortion)
@@ -71,8 +75,10 @@ def pose_delta(reference, measured):
             "rotation_deg": float(np.rad2deg(angle))}
 
 
-def solve_dataset(manifest, root):
-    tags = manifest["tags"]
+def solve_dataset(manifest, root, observe=None):
+    if observe is None:
+        def observe(image, camera):
+            return board_observation(image, camera, manifest["tags"])
     views = manifest["wrist_views"]
     if len(views) < 8:
         raise Failed("Provide at least eight wrist views, including two held out for validation")
@@ -91,8 +97,8 @@ def solve_dataset(manifest, root):
     wrist_images = [read_image(root, view["image"]) for view in views]
     if any(image.shape != wrist_images[0].shape for image in wrist_images):
         raise Failed("Wrist calibration images must all use the same resolution")
-    top, top_rms = board_observation(top_image, manifest["top"], tags)
-    observed, reprojection = zip(*(board_observation(image, manifest["wrist"], tags) for image in wrist_images))
+    top, top_rms = observe(top_image, manifest["top"])
+    observed, reprojection = zip(*(observe(image, manifest["wrist"]) for image in wrist_images))
     observed = np.array(observed)
     r, t = cv2.calibrateHandEye(rotations, robot[training, :3, 3],
                                 observed[training, :3, :3], observed[training, :3, 3],

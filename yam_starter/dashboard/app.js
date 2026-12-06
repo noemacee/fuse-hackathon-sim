@@ -102,7 +102,10 @@ function renderPose(pose) {
   if (!pose.joints_deg) return;
   get("pose-joints").textContent = pose.joints_deg.map((value, i) => `J${i + 1} ${value.toFixed(1)}°`).join(" · ");
   get("pose-xyz").textContent = pose.tcp_xyz_m.map((value) => value.toFixed(3)).join(", ") + " m";
-  get("pose-quat").textContent = pose.tcp_wxyz.map((value) => value.toFixed(3)).join(", ");
+  get("pose-orientation-label").textContent = pose.tcp_wxyz ? "Estimated orientation · WXYZ" : "Estimated orientation · pitch, yaw";
+  get("pose-quat").textContent = pose.tcp_wxyz
+    ? pose.tcp_wxyz.map((value) => value.toFixed(3)).join(", ")
+    : pose.tcp_pitch_yaw_deg.map((value) => value.toFixed(1) + "°").join(", ");
   const margin = Math.min(...pose.limit_margin_deg);
   const joint = pose.limit_margin_deg.indexOf(margin) + 1;
   get("pose-limit").textContent = margin < 0
