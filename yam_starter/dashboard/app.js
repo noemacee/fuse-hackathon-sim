@@ -153,7 +153,8 @@ const failureLabels = {
 
 function renderGraph(state) {
   const contact = state.mode === "sim" && state.scenario === "contact" && state.supports_contact;
-  const stages = contact ? contactStages : rehearsalStages;
+  const brass = state.mode === "sim" && state.scenario === "brass_pickup" && state.supports_contact;
+  const stages = brass ? ["locate", "grasp", "verify"] : contact ? contactStages : rehearsalStages;
   const graph = get("graph");
   const height = 20 + 60 * stages.length;
   graph.style.height = `${height}px`;
@@ -166,8 +167,12 @@ function renderGraph(state) {
   const graspDetail = get("grasp-detail");
   const pickup = state.pickup;
   const wristTurn = Math.abs(pickup?.wrist_turn_deg ?? 0).toFixed(1);
-  graspDetail.hidden = !contact;
-  graspDetail.textContent = {
+  graspDetail.hidden = !(contact || brass);
+  graspDetail.textContent = brass ? ({
+    approaching: "Approaching the round cap",
+    gripping: "Gripping and lifting",
+    verified: "Lift verified",
+  }[pickup?.status] || "Locate the round cap") : {
     observing: "Reading hex flats",
     approaching: "Approaching with jaws open",
     turning: `Turning wrist ${wristTurn}° to flats`,
@@ -201,7 +206,8 @@ function renderGraph(state) {
     const id = node.dataset.phase;
     const index = stages.indexOf(id);
     if (index >= 0) node.style.setProperty("--row", index);
-    if (id === "low_align") node.hidden = !contact;
+    if (node.classList.contains("normal-node")) node.hidden = index < 0;
+    if (node.classList.contains("branch-node")) node.hidden = brass;
     node.classList.toggle(
       "active",
       id === active || (id === "decision" && deciding && !!action),
