@@ -8,3 +8,12 @@ __pycache__/
 /fuse_assembly_demo.mp4
 /fuse_setup_pins.png
 /fuse_stack_alignment.png
+
+# YAM starter reports and runtime logs.
+.venv/
+.pytest_cache/
+.coverage
+htmlcov/
+outputs/
+/runs/
+MUJOCO_LOG.TXT

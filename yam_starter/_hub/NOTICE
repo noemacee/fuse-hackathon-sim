@@ -1,0 +1,21 @@
+RoboSkillHub
+Copyright 2026 Runtime.si
+Source: https://github.com/runtime-si/RoboSkillHub
+Pinned revision: fdf7309506b65d28041ecb99018c244ec920d0ef
+
+approach_above_target.py is from RoboSkillHub's approaching-above-a-target
+bundle, based on graph-as-policy's steered-policy approach examples
+(https://github.com/graph-robots/graph-as-policy), Apache-2.0.
+
+align_pre_insert.py and push_insert.py are from RoboSkillHub's
+inserting-a-peg-with-pose-refinement bundle. They are adapted from ManiSkill
+(https://github.com/haosulab/ManiSkill,
+mani_skill/examples/motionplanning/panda/solutions/peg_insertion_side.py),
+Apache-2.0. Each file's header lists the changes.
+
+recover_empty_grasp.py is from RoboSkillHub's
+recovering-from-empty-grasp-by-gripper-load bundle and is derived from
+lerobot_far (https://github.com/HyuanTan/lerobot_far), MIT License,
+Copyright (c) 2026 Huoyuan Tan. See LICENSE.lerobot_far.
+
+This starter changes each script's NodeContext import to a local protocol.

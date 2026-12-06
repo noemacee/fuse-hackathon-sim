@@ -1,0 +1,244 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>YAM Dashboard</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <div class="workcell">
+      <header class="toolbar">
+        <div class="mode" role="group" aria-label="Workcell mode">
+          <button type="button" data-mode="sim" aria-pressed="true">Sim</button>
+          <button type="button" data-mode="real" aria-pressed="false">Real</button>
+        </div>
+        <div class="run-actions" role="group" aria-label="Run controls">
+          <button type="button" id="run" class="primary" disabled>Start</button>
+          <button type="button" id="pause" disabled>Pause</button>
+          <button type="button" id="stop" disabled>Stop</button>
+          <label class="speed-control">
+            Speed
+            <select id="speed" title="Simulation speed" disabled>
+              <option value="0.25">¼×</option>
+              <option value="0.5" selected>½×</option>
+              <option value="1">1×</option>
+            </select>
+          </label>
+        </div>
+      </header>
+      <main>
+        <div id="hint" class="hint" role="status" hidden></div>
+        <div class="workspace">
+          <section class="station" aria-labelledby="cameras-title">
+            <div class="section-head">
+              <h2 id="cameras-title">Camera feeds</h2>
+              <a id="station-controls" target="_blank" rel="noopener" hidden>Official sim controls</a>
+            </div>
+            <div class="feeds">
+              <figure>
+                <div class="image">
+                  <img
+                    id="top"
+                    alt="Top camera view"
+                  />
+                  <p class="no-feed">Top camera unavailable</p>
+                </div>
+                <figcaption>
+                  Top camera
+                </figcaption>
+              </figure>
+              <figure>
+                <div class="image">
+                  <img
+                    id="wrist"
+                    alt="Wrist camera view"
+                  />
+                  <p class="no-feed">Wrist camera unavailable</p>
+                </div>
+                <figcaption>
+                  Wrist camera
+                </figcaption>
+              </figure>
+            </div>
+            <section id="pose" class="pose-panel" aria-labelledby="pose-title" hidden>
+              <div class="section-head">
+                <h2 id="pose-title">YAM pose</h2>
+                <span id="pose-status"></span>
+              </div>
+              <dl id="pose-values" hidden>
+                <dt>Joint angles</dt><dd id="pose-joints"></dd>
+                <dt>Estimated TCP · base XYZ</dt><dd id="pose-xyz"></dd>
+                <dt id="pose-orientation-label">Estimated orientation · WXYZ</dt><dd id="pose-quat"></dd>
+                <dt>Closest model joint limit</dt><dd id="pose-limit"></dd>
+              </dl>
+              <figure class="pose-view" id="pose-view" hidden>
+                <div class="pose-view-controls">
+                  <figcaption>Model preview</figcaption>
+                  <label>Angle
+                    <select id="pose-angle">
+                      <option value="oblique">Oblique</option>
+                      <option value="side">Side</option>
+                      <option value="above">Overhead</option>
+                    </select>
+                  </label>
+                </div>
+                <img id="pose-image" alt="Nominal YAM model at the measured joint angles. Blue dot marks the estimated TCP." />
+              </figure>
+            </section>
+          </section>
+          <section class="policy" aria-labelledby="policy-title">
+            <div class="section-head">
+              <h2 id="policy-title">Policy graph</h2>
+              <span class="run-status" id="run-state" role="status">Connecting</span>
+            </div>
+            <div
+              id="graph"
+              class="graph"
+              aria-label="Workflow and recovery paths"
+            >
+              <svg
+                class="wires"
+                viewBox="0 0 500 380"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <defs>
+                  <marker
+                    id="arrow"
+                    markerWidth="7"
+                    markerHeight="7"
+                    refX="6"
+                    refY="3.5"
+                    orient="auto"
+                  >
+                    <path
+                      d="M0 0 7 3.5 0 7"
+                      fill="none"
+                      stroke="context-stroke"
+                      stroke-width="1.2"
+                    />
+                  </marker>
+                </defs>
+                <path
+                  data-wire="normal"
+                  d="M118 60 V78 M118 120 V138 M118 180 V198 M118 240 V258 M118 300 V318"
+                />
+                <path
+                  id="failure-wire"
+                  data-wire="failure"
+                  d="M200 339 C247 339 239 119 278 119"
+                />
+                <path
+                  data-wire="escalate"
+                  d="M369 140 V184"
+                  marker-end="url(#arrow)"
+                />
+                <path
+                  data-wire="model"
+                  d="M369 226 V270"
+                  marker-end="url(#arrow)"
+                />
+                <path
+                  data-wire="local"
+                  d="M459 119 H474 Q484 119 484 130 V277 Q484 291 460 291"
+                  marker-end="url(#arrow)"
+                />
+                <path
+                  id="retry-wire"
+                  data-wire="retry"
+                  d="M369 312 V363 Q369 370 356 370 H24 Q14 370 14 359 V349 Q14 339 36 339"
+                  marker-end="url(#arrow)"
+                />
+              </svg>
+              <div
+                class="node normal-node"
+                data-phase="locate"
+                style="--row: 0"
+              >
+                <span class="node-icon" aria-hidden="true">⌖</span><b>Locate</b>
+              </div>
+              <div class="node normal-node" data-phase="grasp" style="--row: 1">
+                <span class="node-icon" aria-hidden="true">◇</span>
+                <div><b>Grasp</b><small id="grasp-detail" hidden>Align to hex flats</small></div>
+              </div>
+              <div class="node normal-node" data-phase="align" style="--row: 2">
+                <span class="node-icon" aria-hidden="true">⊕</span>
+                <div><b id="high-align-label">Align</b><small id="high-align-detail" hidden>Top + wrist RGB</small></div>
+              </div>
+              <div class="node normal-node" data-phase="low_align" style="--row: 3" hidden>
+                <span class="node-icon" aria-hidden="true">⊙</span>
+                <div><b>Low alignment</b><small id="low-align-detail">Force-guided entry</small></div>
+              </div>
+              <div class="node normal-node" data-phase="mate" style="--row: 3">
+                <span class="node-icon" aria-hidden="true">⇣</span><b>Mate</b>
+              </div>
+              <div
+                class="node normal-node"
+                data-phase="release"
+                style="--row: 4"
+              >
+                <span class="node-icon" aria-hidden="true">↗</span
+                ><b>Release</b>
+              </div>
+              <div
+                class="node normal-node"
+                data-phase="verify"
+                style="--row: 5"
+              >
+                <span class="node-icon" aria-hidden="true">✓</span><b>Verify</b>
+              </div>
+              <div
+                class="node branch-node"
+                data-phase="recovery"
+                style="--center: 119"
+              >
+                <span class="node-icon" aria-hidden="true">↺</span>
+                <div>
+                  <b>Recovery</b><small id="recovery-label">On failure</small>
+                </div>
+              </div>
+              <div
+                class="node branch-node"
+                data-phase="model"
+                style="--center: 205"
+              >
+                <span class="node-icon" aria-hidden="true">✧</span>
+                <div>
+                  <b>AI model</b><small id="model-node-label">Off</small>
+                </div>
+              </div>
+              <div
+                class="node branch-node"
+                data-phase="decision"
+                style="--center: 291"
+              >
+                <span class="node-icon" aria-hidden="true">⑂</span>
+                <div>
+                  <b id="decision-label">Retry or stop</b
+                  ><small id="decision-detail">Recovery decision</small>
+                </div>
+              </div>
+              <span class="edge-label" id="escalation-label"
+                >Repeated failure</span
+              >
+            </div>
+            <div
+              id="contact-detail"
+              class="recovery-detail"
+              hidden
+              aria-live="polite"
+            ></div>
+            <div
+              id="recovery-detail"
+              class="recovery-detail"
+              hidden
+              aria-live="polite"
+            ></div>
+          </section>
+        </div>
+      </main>
+    </div>
+  </body>
+</html>

@@ -1,0 +1,22 @@
+[project]
+name = "fuse-hackathon-sim"
+version = "0.1.0"
+description = "MuJoCo practice workcell for the Fuse Robotics Hackathon"
+readme = "../PANDA_PRACTICE.md"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "imageio-ffmpeg==0.8.2",
+    "mujoco==3.3.7",
+    "numpy==1.26.4",
+    "opencv-python==4.11.0.86",
+    "pillow==13.0.0",
+    "robosuite==1.5.2",
+    "scipy==1.17.1",
+    "shapely==2.2.0",
+]
+
+[dependency-groups]
+dev = ["pytest==9.2.0"]
+
+[tool.uv]
+package = false

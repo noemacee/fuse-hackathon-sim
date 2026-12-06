@@ -1,0 +1,10 @@
+{
+  "name": "tie_rod_verified_retry",
+  "steps": [
+    "withdraw_axially",
+    "verify_open_bore_rgb",
+    "verify_held_rod_rgb",
+    "confirm_bore_from_side",
+    "return_to_approach"
+  ]
+}
