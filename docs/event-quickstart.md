@@ -5,8 +5,8 @@ The first milestone is one repeatable real placement. Work in RGB and start with
 ## First 30 minutes on the robot machine
 
 - [ ] **0–10 min · Robot owner** gets SSH, the repo, and Python dependencies working. **Task owner** reads the scoring rules and picks one placement with a visible success condition.
-- [ ] **10–20 min · Robot owner** identifies the top and wrist feeds, reads the measured TCP pose, and checks available jaw and contact signals using the organizer's interface. **Task owner** records the part, grasp feature, destination, and evidence of a fully seated part.
-- [ ] **20–30 min · Together** confirm which view is top and which is wrist, check the native stop controls with the organizer, and identify one clear inspection pose. Save a stationary image from each camera and its measured TCP pose. If robot access is still missing, the task owner can rehearse the placement in the supplied MuJoCo scene while the robot owner continues bring-up.
+- [ ] **10–20 min · Robot owner** captures overhead RGB and ZED Mini wrist RGB, reads the measured TCP pose, and checks available jaw and contact signals. **Task owner** picks a visible bolt if bolt handling is scored and records the grasp feature, destination, and evidence of a fully seated part.
+- [ ] **20–30 min · Together** confirm the camera roles and the organizer's stop controls. Teach one clear inspection pose and run the first-bolt check below if ready. If robot access is still missing, the task owner can rehearse the placement in the supplied MuJoCo scene while the robot owner continues bring-up.
 
 From your laptop, enter the organizer's SSH target in `user@host` form. This opens the robot-machine shell and forwards its dashboard to local port 18765.
 
@@ -37,6 +37,37 @@ uv sync --locked --group sim
 uv run --offline --locked --group sim python -c 'import cv2, mujoco; print("OpenCV", cv2.__version__, "MuJoCo", mujoco.__version__)'
 ~~~
 
+### Check the two real RGB feeds
+
+Use the organizer’s camera feeds if their service already owns the devices. For cameras you can open directly on the robot machine, run these one-shot checks from the repo root. Enter the event’s ZED SDK Python path, or press Enter if `python3` already imports `pyzed.sl`.
+
+~~~sh
+printf 'ZED SDK Python (Enter for python3): '
+read -r ZED_PYTHON
+ZED_PYTHON=${ZED_PYTHON:-python3}
+"$ZED_PYTHON" -m tools.check_event_cameras zed-list
+printf 'Wrist ZED Mini serial from the list: '
+read -r ZED_SERIAL
+"$ZED_PYTHON" -m tools.check_event_cameras wrist "$ZED_SERIAL"
+
+if command -v v4l2-ctl >/dev/null 2>&1; then v4l2-ctl --list-devices; fi
+ls -ld /dev/v4l/by-id /dev/video* 2>/dev/null
+if [ -d /dev/v4l/by-id ]; then ls -l /dev/v4l/by-id; fi
+printf 'Overhead RGB capture device (full /dev path): '
+read -r TOP_CAMERA
+uv run --offline --locked python -m tools.check_event_cameras overhead "$TOP_CAMERA"
+~~~
+
+The checks write `outputs/bringup/wrist.png` and `outputs/bringup/top.png`. The wrist command uses the ZED’s rectified left image and prints its matching intrinsics. Stereo depth starts disabled. Keep it optional, and if you enable it later, verify that it is registered to left RGB, expressed in metres, and valid at the actual inspection distance. [Stereolabs video API](https://docs.stereolabs.com/docs/development/zed-sdk/modules/camera/using-the-api)
+
+To inspect the saved frames without a dashboard adapter, run this in a second laptop terminal using the same SSH target:
+
+~~~sh
+printf 'Robot SSH target (user@host): '
+read -r ROBOT_SSH
+scp "$ROBOT_SSH:fuse-hackathon-sim/outputs/bringup/wrist.png" "$ROBOT_SSH:fuse-hackathon-sim/outputs/bringup/top.png" .
+~~~
+
 If the event supplies a compatible [station factory](../README.md#connect-the-event-setup), enter its importable `module:factory` name. The event's native API, camera assignments, and real station factory are inputs to this bring-up. Press Enter to use the built-in simulator while you locate or wire the adapter.
 
 ~~~sh
@@ -51,6 +82,12 @@ fi
 ~~~
 
 On your laptop, open <http://127.0.0.1:18765/>. With the real factory, the probe should report `observe_only` and two image shapes. Select **Real** in the dashboard to verify both feeds. Use the organizer's native interface for any supervised jog or gripper test.
+
+### First bolt pickup check
+
+- [ ] **Task owner** chooses one separated bolt. Use overhead RGB to locate it and check clearance from the tray walls and neighboring parts.
+- [ ] **Robot owner** brings the wrist to a clear, taught inspection pose using the organizer’s supervised controls. Confirm the bolt and finger approach are visible. Fit opposing flats if grasping an external hex head, or fit the shaft direction if gripping the shaft. Verify the intended jaw alignment in the wrist image before closing.
+- [ ] **Together** lift just clear of the tray using the supervised controls. Pass when fresh wrist RGB shows the same bolt following the gripper without visible slip or twist and overhead RGB shows the source spot empty. Stop and re-inspect if the fit, clearance, or grip is unclear.
 
 **Rest of the event.** Aim for one real pickup, lift check, insertion, and RGB-verified seat by minute 90. Repeat that placement before chaining others. Reserve the last 30 minutes to freeze the setup and rehearse the demo.
 
