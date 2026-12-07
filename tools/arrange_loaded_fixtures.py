@@ -5,7 +5,9 @@ import numpy as np
 from scipy.spatial.transform import Rotation
 
 
-SCREW_HOLES_M = (-.032, -.0107, .0107, .032)
+STAND2_HOLE_Y_M = (-.070463, -.023463, .023537, .070537)
+STAND2_HEIGHT_M = .032
+BOLT_LENGTH_M = .05617
 
 
 def place_asset(spec, filename, name, plane_from_asset, *, tracked=False):
@@ -45,10 +47,13 @@ def arrange_fixtures(spec, asset_bank, layout, base_from_plane):
         x, y = stand["center_m"]
         screw_rotation = Rotation.from_euler("z", stand["yaw_deg"], degrees=True)
         stand_rotation = screw_rotation * heads_down
-        place("fixtures/screw_stand/screw_stand.xml", f"screw_stand_{row}", (x, y, .032), stand_rotation)
-        for slot, hole in enumerate(SCREW_HOLES_M):
-            center = np.array([x, y, .05617 / 2 + .0004]) + stand_rotation.apply([0., hole, 0.])
-            place("bolt/bolt.xml", f"piece_bolt_{row*len(SCREW_HOLES_M)+slot}", center, screw_rotation, tracked=True)
+        place("fixtures/stand2/stand2.xml", f"screw_stand_{row}", (x, y, STAND2_HEIGHT_M), stand_rotation)
+        # The deck guides the long shafts, whose tips rest on the table.
+        bolt_z = BOLT_LENGTH_M / 2 + .0004
+        for slot, hole_y in enumerate(STAND2_HOLE_Y_M):
+            center = np.array([x, y, bolt_z]) + stand_rotation.apply([.000013, hole_y, 0.])
+            place("bolt/bolt.xml", f"piece_bolt_{row*len(STAND2_HOLE_Y_M)+slot}", center,
+                  screw_rotation, tracked=True)
 
     holder = layout["brass_holder"]
     x, y = holder["center_m"]
