@@ -12,6 +12,7 @@ from scipy.spatial import ConvexHull
 
 
 STL = np.dtype([("normal", "<f4", 3), ("vertices", "<f4", (3, 3)), ("attribute", "<u2")])
+FIXTURE_SOURCES = Path(__file__).resolve().parents[1] / "event-assets" / "fixtures"
 MEASURED_MM = {"disc_outer_diameter": 91.85, "disc_thickness": 6.03, "bore_diameter": 20.5,
                "pin_shaft_diameter": 4.61, "pin_annotated_length": 49.19}
 PIN_DIRECTIONS = np.array([[-2**-.5, -2**-.5, 0.], [0., -1., 0.]])
@@ -301,7 +302,7 @@ def build_main_electrode(source, output, part):
             "mass": "Original CAD estimate"}
 
 
-def enclosure_grid(faces, step):
+def solid_mesh_grid(faces, step):
     """Sample CAD solids with vertical rays, preserving holes and recessed faces."""
     low = faces.min(axis=(0, 1))
     high = faces.max(axis=(0, 1))
@@ -384,7 +385,7 @@ def build_enclosure(source, output, part):
                    mass="0", contype="0", conaffinity="0")
 
     step = .00175
-    axes, solid = enclosure_grid(mesh, step)
+    axes, solid = solid_mesh_grid(mesh, step)
     x, y, z = axes
     # Replace the cells nearest the narrow bore with a smooth contact collar.
     collar_bottom, collar_top = axial(-.01425), axial(-.00225)
@@ -425,6 +426,36 @@ def build_enclosure(source, output, part):
             "mass": "Original CAD estimate"}
 
 
+def build_fixture(source, output):
+    output.mkdir(parents=True, exist_ok=True)
+    raw = triangles(source)
+    low, high = raw.min(axis=(0, 1)), raw.max(axis=(0, 1))
+    origin = np.r_[(low[:2] + high[:2]) / 2, low[2]]
+    mesh = (raw - origin) / 1000
+    save_stl(output / "visual.stl", mesh)
+
+    name = source.stem
+    root = Element("mujoco", model=name)
+    assets = SubElement(root, "asset")
+    SubElement(assets, "mesh", name=f"{name}_visual", file="visual.stl")
+    body = SubElement(SubElement(root, "worldbody"), "body", name=name)
+    SubElement(body, "geom", name=f"{name}_surface", type="mesh", mesh=f"{name}_visual",
+               rgba=".53 .57 .62 1", contype="0", conaffinity="0")
+
+    step = .001
+    axes, solid = solid_mesh_grid(mesh, step)
+    boxes = list(grid_boxes(axes, solid, step))
+    for i, (pos, size) in enumerate(boxes):
+        SubElement(body, "geom", name=f"{name}_contact_{i:03d}", type="box", pos=" ".join(map(str, pos)),
+                   size=" ".join(map(str, size)), group="3", rgba="0 0 0 0")
+    indent(root)
+    ElementTree(root).write(output / f"{name}.xml", encoding="utf-8")
+    return {"mjcf": f"fixtures/{name}/{name}.xml", "source_stl": f"event-assets/fixtures/{source.name}",
+            "source_units": "millimetres (inferred from STL scale)", "size_mm": (high - low).round(3).tolist(),
+            "frame": "Source orientation, XY centered on the footprint, bottom at Z=0",
+            "collision": {"contact_boxes": len(boxes), "surface_sampling_mm": step * 1000}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("official_sim", type=Path)
@@ -451,6 +482,8 @@ def main():
     enclosure = catalog["parts"]["enclosure"]
     enclosure["status"] = "measured candidate, peripheral openings retain CAD dimensions"
     enclosure.update(build_enclosure(source, args.output / "enclosure", enclosure))
+    catalog["fixtures"] = {path.stem: build_fixture(path, args.output / "fixtures" / path.stem)
+                           for path in sorted(FIXTURE_SOURCES.glob("*.stl"))}
     (args.output / "index.json").write_text(json.dumps(catalog, indent=2) + "\n")
 
 

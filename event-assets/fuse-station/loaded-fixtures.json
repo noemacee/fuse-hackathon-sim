@@ -1,0 +1,10 @@
+{
+  "screw_stands": [
+    {"center_m": [0.125, 0.239], "yaw_deg": -90},
+    {"center_m": [0.116, 0.174], "yaw_deg": -90}
+  ],
+  "brass_holder": {"center_m": [0.199, 0.100], "yaw_deg": 0},
+  "enclosure_center_m": [0.325, 0.204],
+  "main_electrode_center_m": [0.225, 0.206],
+  "source": "Phone photo registered to the fixed AprilTags. Fixture centers approximate the photographed loose rows and disk."
+}

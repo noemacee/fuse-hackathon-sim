@@ -229,11 +229,15 @@ YAM_SIM_NATIVE_CAMERAS=event-assets/fuse-station/native-preview-cameras.json \
   --sim tools.official_fuse_preview:sim --real tools.official_fuse_preview:real --preview-hz 4
 ```
 
-The saved table-to-arm placement is a single-pose estimate. The Real tab is an observe-only preview of the official camera and arm services. To regenerate the asset bank with the measured midplane, bolt, main electrode and enclosure, run:
+The saved table-to-arm placement is a single-pose estimate. The Real tab is an observe-only preview of the official camera and arm services. To regenerate the asset bank with the measured parts, brass holder and screw stand, run:
 
 ```sh
 .venv/bin/python -m tools.build_official_asset_bank ../hackathon-base/sim outputs/official-asset-bank
 ```
+
+The printable fixture STLs are in `event-assets/fixtures`. The generator preserves their source orientation and writes standalone MuJoCo models in metres with the bottoms at Z=0. The collision models preserve the holder slot and the screw stand's four bores at 1 mm sampling resolution.
+
+After generating the bank, add `--loaded-fixtures event-assets/fuse-station/loaded-fixtures.json` to the simulator command to load the two screw stands, eight bolts, the upright midplane in the brass holder, and the adjacent enclosure and electrode. The fixture positions are estimates from the photograph. If the overhead mount moves again, `tools.refit_official_overhead` computes its new pose from the fixed AprilTags while keeping the wrist calibration.
 
 ## Rehearse the brass electrode pickup
 

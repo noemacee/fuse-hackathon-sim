@@ -329,7 +329,8 @@ class Session:
                 else:
                     status = self.snapshot()["status"]
                     if status not in {"complete", "blocked", "stopped"}:
-                        self.assign(status="ready" if allowed else "observe-only")
+                        recovered = {"message": ""} if status == "disconnected" else {}
+                        self.assign(status="ready" if allowed else "observe-only", **recovered)
             except InterruptedError:
                 station.stop()
                 raise
@@ -344,7 +345,11 @@ class Session:
         except InterruptedError as exc:
             self.assign(status="stopped", phase=None, message=str(exc))
         except Exception as exc:
-            self.assign(status="blocked", message=str(exc) or type(exc).__name__)
+            adapter = self.real if settings["mode"] == "real" else self.sim
+            if command == "preview" and adapter is not None:
+                self.assign(status="disconnected", can_run=False, message=str(exc) or type(exc).__name__)
+            else:
+                self.assign(status="blocked", message=str(exc) or type(exc).__name__)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -497,7 +502,7 @@ def main(argv=None):
                 except Empty:
                     state = session.snapshot()
                     connected = session.real if state["mode"] == "real" else session.sim
-                    if connected is not None and state["status"] in {"ready", "observe-only"}:
+                    if connected is not None and state["status"] in {"ready", "observe-only", "disconnected"}:
                         session.process("preview")
                 else:
                     session.process(command)

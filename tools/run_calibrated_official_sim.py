@@ -12,6 +12,7 @@ from scipy.spatial.transform import Rotation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from yam_starter.sim_calibration import CameraCalibration, OPTICAL_AXES, native_render_intrinsics, rigid_transform
+from tools.arrange_loaded_fixtures import arrange_fixtures
 
 
 def apply_photographed_arm(spec, raw_wrist=False):
@@ -156,14 +157,19 @@ def main():
     parser.add_argument("--rig", type=Path, help="AprilTag rig solve in the official arm base and grasp-site frames")
     parser.add_argument("--table", type=Path, help="Measured tag layout and camera registration at one stationary pose")
     parser.add_argument("--native-preview", type=Path, help="Lens profile used by YAM_SIM_NATIVE_CAMERAS")
+    parser.add_argument("--loaded-fixtures", type=Path, help="Fixture placement in the table's AprilTag frame")
+    parser.add_argument("--asset-bank", type=Path, default=Path("outputs/official-asset-bank"))
     parser.add_argument("--photographed-arm", action="store_true", help="White covers and an estimated ZED Mini mount")
     parser.add_argument("--port", type=int, default=8108)
     parser.add_argument("--layout", default="bin", choices=("bin", "kit"))
     args = parser.parse_args()
     if args.rig and args.table:
         parser.error("Choose the independent rig solve or the single-pose table registration")
+    if args.loaded_fixtures and not args.table:
+        parser.error("--loaded-fixtures requires the AprilTag table configuration")
     calibration = json.loads(args.calibration.read_text())
     table = json.loads(args.table.read_text()) if args.table else None
+    fixtures = json.loads(args.loaded_fixtures.read_text()) if args.loaded_fixtures else None
     native_cameras = json.loads(args.native_preview.read_text())["cameras"] if args.native_preview else {}
     if args.rig:
         rig = json.loads(args.rig.read_text())
@@ -181,6 +187,8 @@ def main():
         if table:
             base_from_plane = register_table(spec, table, calibration)
             apply_table(spec, table, base_from_plane)
+            if fixtures:
+                arrange_fixtures(spec, args.asset_bank.resolve(), fixtures, base_from_plane)
         for role, profile in native_cameras.items():
             calibration["cameras"][role] = {**profile, "intrinsics": native_render_intrinsics(profile).tolist()}
         apply_cameras(spec, calibration)
