@@ -17,39 +17,53 @@ from tools.run_electrode_placement import (
 from yam_starter.core import Failed
 
 
-def stack(trial, base_from_table, layout):
+def lift_plate(trial, base_from_table, layout):
     holder = layout["brass_holder"]
     plate = trial.model.body("piece_midplane_0").id
-    housing = trial.model.body(ENCLOSURE).id
-    start = (base_from_table @ np.r_[holder["center_m"], .086425, 1.])[:3]
-    goal = (base_from_table @ np.r_[layout["enclosure_center_m"], 0., 1.])[:2]
+    height = holder.get("plate_center_height_m", .0505) + .035925
+    start = (base_from_table @ np.r_[holder["center_m"], height, 1.])[:3]
     normal = base_from_table[:3, :3] @ np.r_[np.cos(np.deg2rad(holder["yaw_deg"])),
                                              np.sin(np.deg2rad(holder["yaw_deg"])), 0.]
-    down = trial.kin.tool_rotation(np.pi / 2, np.arctan2(-normal[0], normal[1]))
+    heading = np.arctan2(-normal[0], normal[1])
+    heading = (heading + np.pi / 2) % np.pi - np.pi / 2
+    down = trial.kin.tool_rotation(np.pi / 2, heading)
+
+    trial.phase("approach")
+    trial.move(start + [0., 0., .090], rotation=down, verify=.005)
+    trial.grip(.55)
+    trial.move(start + [0., 0., .040], rotation=down, verify=.005)
+    trial.phase("grasp")
+    trial.move(start, rotation=down, verify=.005)
+    trial.grip(.02)
+    trial.phase("lift")
+    trial.move(start + [0., 0., .094], rotation=down, verify=.006)
+    if trial.pad_contacts(plate) != trial.pads:
+        raise Failed("Both pads must hold the plate through lift")
+    trial.phase("verify_grip")
+    return plate, down
+
+
+def stack(trial, base_from_table, layout):
+    plate, down = lift_plate(trial, base_from_table, layout)
+    housing = trial.model.body(ENCLOSURE).id
+    goal = (base_from_table @ np.r_[layout["enclosure_center_m"], 0., 1.])[:2]
     flat = trial.kin.tool_rotation(*np.deg2rad([5., -30., -90.]))
     # Allow for the slide off the lower jaw as the plate settles into contact.
     release_center = np.r_[goal + [.011, -.007], .078]
     release_tcp = release_center - .0363 * flat[:, 2]
     transfer = np.r_[release_tcp[:2], .180]
 
-    trial.move(start + [0., 0., .090], rotation=down, verify=.005)
-    trial.grip(.55)
-    trial.move(start + [0., 0., .040], rotation=down, verify=.005)
-    trial.move(start, rotation=down, verify=.005)
-    trial.grip(.02)
-    trial.move(start + [0., 0., .094], rotation=down, verify=.006)
-    if trial.pad_contacts(plate) != trial.pads:
-        raise Failed("Both pads must hold the plate through lift")
-    trial.phase("lift")
-
+    trial.phase("transfer")
     trial.move(transfer, rotation=down, verify=.006)
+    trial.phase("turn_flat")
     trial.move(transfer, rotation=flat, verify=.008)
     if trial.pad_contacts(plate) != trial.pads:
         raise Failed("The plate slipped while turning flat")
-    trial.phase("turn_flat")
+    trial.phase("lower")
     trial.move(release_tcp, rotation=flat, verify=.008)
     if trial.pad_contacts(plate) != trial.pads:
         raise Failed("The plate slipped during lowering")
+    trial.phase("release")
     trial.grip(.30)
     trial.move(release_tcp - .065 * flat[:, 2], rotation=flat, verify=.008)
     trial.advance(1000)

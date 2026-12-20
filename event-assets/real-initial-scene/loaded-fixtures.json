@@ -1,0 +1,52 @@
+{
+  "screw_stand_asset": "screw_stand",
+  "screw_stands": [
+    {
+      "center_m": [
+        0.10906229222407399,
+        0.22164711080141666
+      ],
+      "yaw_deg": 89.42202441677661,
+      "occupied_slots": [
+        0,
+        3
+      ]
+    }
+  ],
+  "brass_holder": {
+    "center_m": [
+      0.13562997033035767,
+      0.04438074824500141
+    ],
+    "yaw_deg": -15.040474320904512,
+    "plate_roll_deg": 32.54455484991733,
+    "plate_center_height_m": 0.057327193456679845
+  },
+  "enclosure_center_m": [
+    0.318818697300389,
+    0.13004457767224442
+  ],
+  "enclosure_yaw_deg": 1.6555484592481808,
+  "extra_enclosures": [
+    {
+      "center_m": [
+        0.5396150837142272,
+        0.3874295252778002
+      ],
+      "yaw_deg": 0.0,
+      "upside_down": true
+    }
+  ],
+  "main_electrode_center_m": [
+    0.16245803490451846,
+    0.1444489432814301
+  ],
+  "extra_main_electrodes_m": [
+    [
+      0.09833589700815393,
+      0.11897143654944509
+    ]
+  ],
+  "snapshot_only": true,
+  "source": "Stationary real overhead image. Positions estimated from AprilTags, visible landmarks, and asset heights."
+}

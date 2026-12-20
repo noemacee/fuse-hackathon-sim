@@ -1,0 +1,38 @@
+{
+  "screw_stand_asset": "screw_stand",
+  "screw_stands": [
+    {
+      "center_m": [
+        0.14926463513952615,
+        0.22526582152794353
+      ],
+      "yaw_deg": 92.27830045491791,
+      "occupied_slots": [
+        0,
+        1,
+        2,
+        3
+      ]
+    }
+  ],
+  "brass_holder": {
+    "center_m": [
+      0.4498060046415661,
+      0.18103645657146267
+    ],
+    "yaw_deg": 203.85986904466745,
+    "plate_roll_deg": -166.88508254136764,
+    "plate_center_height_m": 0.05536054893123777
+  },
+  "enclosure_center_m": [
+    0.3161242116454755,
+    0.12935042653319315
+  ],
+  "enclosure_yaw_deg": 1.6555484592481808,
+  "main_electrode_center_m": [
+    0.16143138299534648,
+    0.14001441675041013
+  ],
+  "snapshot_only": true,
+  "source": "Changed stationary overhead scene. One four-screw rack, one housing, one electrode, and the moved brass holder on the mat."
+}

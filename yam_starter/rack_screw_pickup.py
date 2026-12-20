@@ -53,6 +53,7 @@ def pick_rack_screw(station, head_prior, rack_opening, inspection_yaw, on_phase,
 
     head = locate_screw_head(station.capture("top"), head_prior, head_radius)
     on_phase("overhead_locate", head_m=head.center.tolist())
+    on_phase("wrist_inspect")
     move(head.center + [0., 0., .088], inspection_yaw)
     station.set_gripper(True)
     move(head.center + [0., 0., .042], inspection_yaw)
@@ -63,19 +64,22 @@ def pick_rack_screw(station, head_prior, rack_opening, inspection_yaw, on_phase,
     on_phase("align_flats", yaw_deg=float(np.rad2deg(head.yaw_rad)), turn_deg=float(np.rad2deg(delta + turn_bias)))
     move(head.center + [0., 0., .025], heading)
     grasp = head.center - [0., 0., grasp_depth]
+    on_phase("grasp")
     move(grasp, heading)
     measured = np.asarray(station.read_pose().xyz)
     move(grasp + np.clip(grasp - measured, -.001, .001), heading)
     station.set_gripper(False)
-    on_phase("grasp")
+    on_phase("lift")
     for height in (.004, .011, .025, .040, .065, .089):
         move(grasp + [0., 0., height], heading)
     wrist_score = wrist_shaft_score(station.capture("wrist"), station.read_pose().xyz, shaft_radius)
     if wrist_score < MIN_SHAFT_SCORE:
         raise Failed(f"Wrist RGB did not see the shaft after lift ({wrist_score:.2f})")
+    on_phase("carry")
     move(grasp + [-.035, .065, .089], heading)
     carried_score = wrist_shaft_score(station.capture("wrist"), station.read_pose().xyz, shaft_radius)
     if carried_score < MIN_SHAFT_SCORE:
         raise Failed(f"Wrist RGB lost the shaft during carry ({carried_score:.2f})")
+    on_phase("verify_slot")
     observe_open_bore(station.capture("top"), rack_opening, radius_m=shaft_radius, clear_center=True)
     on_phase("pickup_verified", lift_shaft_score=wrist_score, carry_shaft_score=carried_score, slot_empty=True)

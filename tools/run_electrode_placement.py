@@ -64,7 +64,7 @@ def build_scene(scene, table, calibration, layout, asset_bank, nominal_fit, *, p
 
 
 class PlacementTrial:
-    def __init__(self, model, kinematics, arm_spec, video):
+    def __init__(self, model, kinematics, arm_spec, video, *, on_pose=None, on_phase=None):
         self.model = model
         self.kin = kinematics
         self.arm = arm_spec
@@ -75,6 +75,8 @@ class PlacementTrial:
         self.render = mujoco.Renderer(model, 720, 1280)
         self.video = video
         self.events = []
+        self.on_pose = on_pose
+        self.on_phase = on_phase
         # Approach across the available gap between the enclosure and the disk holder.
         self.down = kinematics.tool_rotation(np.pi/2, np.deg2rad(30.))
         self.pads = {model.geom(name).id for name in ("tip_left_pad", "tip_right_pad")}
@@ -84,7 +86,10 @@ class PlacementTrial:
 
     def phase(self, name, **metrics):
         self.events.append({"phase": name, **metrics})
-        print(json.dumps(self.events[-1]), flush=True)
+        if self.on_phase is None:
+            print(json.dumps(self.events[-1]), flush=True)
+        else:
+            self.on_phase(name, **metrics)
 
     def advance(self, steps):
         mujoco.mj_step(self.model, self.data, steps)
@@ -92,6 +97,8 @@ class PlacementTrial:
             self.render.update_scene(self.data, camera="overview")
             rgb = self.render.render()
             self.video.write(cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+        if self.on_pose is not None:
+            self.on_pose(self)
 
     def pose(self):
         return self.kin.fk(self.data.qpos[:6])
@@ -203,6 +210,7 @@ class PlacementTrial:
             if i:
                 self.phase("low_align", retry=i)
                 self.move(np.r_[xy, hover_z])
+            self.phase("insert")
             if self.move(np.r_[xy, depth_z], resolution=.001, verify=.0016, probe=True):
                 return xy
             above = np.r_[self.pose()[0][:2], hover_z]
@@ -219,13 +227,13 @@ class PlacementTrial:
         held = observe_round_tip(self.capture("wrist"), tcp + [0., 0., .006], radius_m=CAP_FACE_RADIUS,
                                  search_m=.004, grid_step_m=.00025)
         held_offset = held.center[:2] - tcp[:2]
-        self.move(np.r_[bore[:2], tcp[2]])
         self.phase("align")
+        self.move(np.r_[bore[:2], tcp[2]])
         release_xy = self.insert(bore[:2], held_offset)
-        self.phase("insert")
-        self.set_gripper(True)
         self.phase("release")
+        self.set_gripper(True)
         self.move(np.r_[release_xy, .145])
+        self.phase("rgb_verify")
         measured_cap = self.verify_rgb(goal, bore[:2])
         self.phase("rgb_verify", verified=True, cap_m=measured_cap.tolist())
         score = self.score()

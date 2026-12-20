@@ -17,7 +17,9 @@ const names = {
 let updateError = "",
   readVersion = 0,
   pending = false,
-  poseViewRevision = null;
+  poseViewRevision = null,
+  subtaskCatalog = "",
+  subtaskGraph = null;
 
 async function action(command, options = {}) {
   const isStop = command === "stop";
@@ -61,14 +63,16 @@ function showHint(message) {
 function view(state) {
   const busy = ["running", "pausing", "paused", "stopping", "calibrating", "loading"].includes(state.status);
   const active = ["running", "pausing", "paused"].includes(state.status);
-  const canPause = state.mode === "sim" && state.supports_contact;
+  const hasSubtasks = state.mode === "sim" && state.subtasks?.length;
+  const canPause = state.mode === "sim" && (state.supports_contact || state.running_subtask);
   const paused = state.status === "paused";
   buttons.forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.mode === state.mode));
     button.disabled = busy;
   });
   get("speed").value = state.speed;
-  get("speed").disabled = !canPause;
+  get("speed").disabled = !canPause && !hasSubtasks;
+  get("run").hidden = !!hasSubtasks;
   get("run").disabled = busy || !state.can_run;
   get("pause").disabled = !canPause || !(paused || state.status === "running");
   get("pause").dataset.paused = String(paused);
@@ -89,7 +93,104 @@ function view(state) {
     : "";
   showHint(updateError || (state.status === "stopped" ? "" : state.message) || "");
   renderPose(state.mode === "real" ? state.live_pose : null);
-  renderGraph(state);
+  get("graph").hidden = !!hasSubtasks;
+  get("subtask-graph").hidden = !hasSubtasks;
+  get("subtasks").hidden = !hasSubtasks;
+  if (hasSubtasks) renderSubtasks(state, busy);
+  else {
+    get("policy-title").textContent = "Policy graph";
+    renderGraph(state);
+  }
+}
+
+function renderSubtasks(state, busy) {
+  const list = get("subtask-list");
+  const catalog = JSON.stringify(state.subtasks);
+  if (catalog !== subtaskCatalog) {
+    subtaskCatalog = catalog;
+    list.replaceChildren(...state.subtasks.map((task) => {
+      const row = document.createElement("li");
+      row.dataset.task = task.id;
+      const select = document.createElement("button");
+      select.className = "subtask-select";
+      select.textContent = task.label;
+      select.onclick = () => action("select_subtask", { subtask: task.id });
+      const description = document.createElement("small");
+      description.textContent = task.enabled ? task.scene : task.reason;
+      const text = document.createElement("div");
+      text.append(select, description);
+      row.append(text);
+      let slot;
+      if (task.slots?.length) {
+        slot = document.createElement("select");
+        slot.setAttribute("aria-label", "White screw slot");
+        for (const number of task.slots) slot.add(new Option(`Slot ${number}`, number));
+        row.append(slot);
+      }
+      const run = document.createElement("button");
+      run.className = "subtask-run";
+      run.textContent = "Run";
+      run.setAttribute("aria-label", `Run ${task.label.toLowerCase()}`);
+      run.disabled = !task.enabled;
+      run.onclick = () => action("run_subtask", {
+        subtask: task.id, ...(slot ? { slot: Number(slot.value) } : {}),
+      });
+      row.append(run);
+      return row;
+    }));
+  }
+  for (const row of list.children) {
+    const task = state.subtasks.find(({ id }) => id === row.dataset.task);
+    row.querySelector(".subtask-select").setAttribute("aria-pressed", String(task.id === state.subtask));
+    row.querySelector(".subtask-select").disabled = busy;
+    row.querySelector(".subtask-run").disabled = busy || !task.enabled;
+    const slot = row.querySelector("select");
+    if (slot) slot.disabled = busy;
+  }
+
+  const task = state.subtasks.find(({ id }) => id === state.subtask);
+  if (!task) return;
+  get("policy-title").textContent = task.label;
+  const graph = get("subtask-graph");
+  if (subtaskGraph !== task.id) {
+    subtaskGraph = task.id;
+    graph.replaceChildren();
+    if (!task.enabled) {
+      const message = document.createElement("p");
+      message.className = "subtask-unavailable";
+      message.textContent = task.reason;
+      graph.append(message);
+    } else {
+      const rows = document.createElement("ol");
+      for (const phase of task.phases) {
+        const row = document.createElement("li");
+        const node = document.createElement("div");
+        node.className = "subtask-node";
+        node.dataset.phase = phase.id;
+        node.textContent = phase.label;
+        row.append(node);
+        if (task.retry?.from === phase.id) {
+          const retry = document.createElement("div");
+          retry.className = "subtask-node subtask-retry";
+          retry.dataset.phase = task.retry.id;
+          retry.textContent = task.retry.label;
+          row.append(retry);
+        }
+        rows.append(row);
+      }
+      graph.append(rows);
+    }
+  }
+  for (const node of graph.querySelectorAll("[data-phase]")) {
+    const active = node.dataset.phase === state.phase && state.status !== "complete";
+    const done = state.visited_phases.includes(node.dataset.phase) && !active;
+    node.classList.toggle("active", active);
+    node.classList.toggle("done", done);
+    node.classList.toggle("blocked", active && state.status === "blocked");
+    if (active) node.setAttribute("aria-current", "step");
+    else node.removeAttribute("aria-current");
+  }
+  get("recovery-detail").hidden = true;
 }
 
 function renderPose(pose) {
@@ -291,6 +392,7 @@ async function tick() {
     if (current !== readVersion) return;
     get("run-state").textContent = "Disconnected";
     for (const id of ["run", "pause", "stop", "speed"]) get(id).disabled = true;
+    get("subtask-list").querySelectorAll("button,select").forEach((item) => { item.disabled = true; });
     buttons.forEach((button) => (button.disabled = true));
   }
 }
