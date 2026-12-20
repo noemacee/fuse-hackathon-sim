@@ -30,7 +30,7 @@ def main(argv=None):
     parser.add_argument("--recovery-skill", type=Path, help="Replay a saved composed skill in a Fuse contact trial")
     parser.add_argument("--sensor", choices=("rgb", "depth"), default="rgb")
     parser.add_argument("--through", type=int, choices=range(1, 20), default=19)
-    parser.add_argument("--recovery-model", help="Send recovery images to this Codex CLI vision model")
+    parser.add_argument("--recovery-model", help="Optional vision model id for recovery selection")
     parser.add_argument("--recovery-effort", choices=("low", "medium", "high"))
     parser.add_argument("--recovery-keychain", action="store_true", help="Use the macOS Keychain recovery API key")
     parser.add_argument("--output", type=Path)

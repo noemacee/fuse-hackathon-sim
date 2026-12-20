@@ -467,7 +467,7 @@ def main(argv=None):
     parser.add_argument("--contact-jams", type=int, choices=(0, 1, 2), default=1)
     parser.add_argument("--scenario", choices=("contact", "assembly", "brass_pickup"), default="contact")
     parser.add_argument("--contact-test", choices=(*CONTACT_TEST_OFFSETS, "jam_recovery"), default="fine_alignment")
-    parser.add_argument("--recovery-model", help="Codex model id, for example gpt-6.2-astra")
+    parser.add_argument("--recovery-model", help="Optional vision model id for recovery selection")
     parser.add_argument("--recovery-effort", choices=("low", "medium", "high"))
     parser.add_argument("--recovery-keychain", action="store_true", help="Use the macOS Keychain recovery API key")
     args = parser.parse_args(argv)

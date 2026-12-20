@@ -1,9 +1,9 @@
 <mujoco model="fuse_single_yam_workcell">
   <asset>
     <texture builtin="gradient" height="256" rgb1=".9 .9 1." rgb2=".2 .3 .4" type="skybox" width="256" />
-    <texture file="/Users/nm/fuse-hackathon/.venv-rgb/lib/python3.12/site-packages/robosuite/models/assets/arenas/../textures/light-gray-floor-tile.png" type="2d" name="texplane" />
+    <texture builtin="checker" height="256" name="texplane" rgb1="0.86 0.87 0.89" rgb2="0.82 0.83 0.85" type="2d" width="256" />
     <material name="floorplane" reflectance="0.01" shininess="0.0" specular="0.0" texrepeat="2 2" texture="texplane" texuniform="true" />
-    <texture file="/Users/nm/fuse-hackathon/.venv-rgb/lib/python3.12/site-packages/robosuite/models/assets/arenas/../textures/light-gray-plaster.png" type="2d" name="tex-light-gray-plaster" />
+    <texture builtin="flat" height="64" name="tex-light-gray-plaster" rgb1="0.88 0.88 0.88" type="2d" width="64" />
     <material name="walls_mat" reflectance="0.0" shininess="0.1" specular="0.1" texrepeat="3 3" texture="tex-light-gray-plaster" texuniform="true" />
     <material name="bench_finish" specular="0.12" shininess="0.20" />
     <material name="aluminum_finish" specular="0.50" shininess="0.45" />

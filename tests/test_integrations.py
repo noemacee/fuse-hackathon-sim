@@ -39,7 +39,7 @@ def test_advisor_sends_rgb_and_parses_schema(monkeypatch):
     evidence = {"views": ["top", "wrist"], "allowed_actions": ["stop", "rescan"]}
 
     def fake_command(command, **kwargs):
-        assert command[command.index("--model") + 1] == "gpt-6-astra"
+        assert command[command.index("--model") + 1] == "test-vision-model"
         schema = Path(command[command.index("--output-schema") + 1])
         assert json.loads(schema.read_text())["properties"]["action"]["enum"] == evidence["allowed_actions"]
         assert sum(value.endswith(".png") for value in command) == 2
@@ -48,7 +48,7 @@ def test_advisor_sends_rgb_and_parses_schema(monkeypatch):
         output.write_text('{"action":"rescan","reason":"refresh the view"}')
 
     monkeypatch.setattr("yam_starter.recovery_agent.subprocess.run", fake_command)
-    advisor = codex_advisor("gpt-6-astra")
+    advisor = codex_advisor("test-vision-model")
     decision = advisor(evidence, (view(TOP, SOURCE), view(WRIST, SOURCE)))
     assert decision["action"] == "rescan"
 
