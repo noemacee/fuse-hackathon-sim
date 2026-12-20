@@ -233,6 +233,71 @@ figcaption {
   padding: 4px 8px;
   background: #f0f0f5;
 }
+.subtasks {
+  margin-top: 19px;
+  padding-top: 15px;
+  border-top: 1px solid var(--line);
+}
+.subtasks ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.subtasks li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 9px;
+}
+.subtasks li > div { flex: 1; min-width: 0; }
+.subtasks li:has([aria-pressed="true"]) { background: var(--canvas); }
+.subtask-select, .subtask-select:hover:not(:disabled) {
+  border: 0;
+  padding: 0;
+  background: none;
+  text-align: left;
+}
+.subtask-select[aria-pressed="true"] { color: var(--blue); }
+.subtasks small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
+.subtasks .subtask-run { margin-left: auto; color: var(--blue); }
+.subtask-graph { height: auto !important; }
+.subtask-graph ol { margin: 0; padding: 14px; list-style: none; }
+.subtask-graph li { display: flex; position: relative; align-items: center; gap: 18px; }
+.subtask-graph li + li { margin-top: 12px; }
+.subtask-graph li + li::before {
+  content: "";
+  position: absolute;
+  top: -12px;
+  left: 16px;
+  height: 12px;
+  border-left: 1px solid #adadbb;
+}
+.subtask-node {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 0 1 275px;
+  min-height: 31px;
+  padding: 6px 10px;
+  border: 1px solid #dadae5;
+  border-radius: 8px;
+  background: var(--white);
+  font-size: 12px;
+  font-weight: 560;
+}
+.subtask-retry { flex-basis: 160px; color: var(--amber); border-style: dashed; }
+.subtask-retry::before {
+  content: "";
+  position: absolute;
+  left: -19px;
+  width: 18px;
+  border-top: 1px dashed var(--amber);
+}
+.subtask-node.active { border-color: var(--blue); box-shadow: 0 0 0 2px #006bcf22; }
+.subtask-node.done { color: #23734d; border-color: #bad8c8; }
+.subtask-node.blocked { color: var(--amber); border-color: var(--amber); box-shadow: 0 0 0 2px #96521422; }
+.subtask-unavailable { color: var(--muted); margin: 14px; font-size: 13px; }
 .graph {
   position: relative;
   height: 380px;

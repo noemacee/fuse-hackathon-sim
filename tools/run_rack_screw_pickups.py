@@ -1,4 +1,4 @@
-"""Try RGB screw pickups from the Stand2 racks in independent MuJoCo trials."""
+"""Try RGB screw pickups from the loaded racks in independent MuJoCo trials."""
 
 import argparse
 import json
@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 from scipy.spatial.transform import Rotation
 
-from tools.arrange_loaded_fixtures import BOLT_LENGTH_M, STAND2_HEIGHT_M, STAND2_HOLE_Y_M
+from tools.arrange_loaded_fixtures import BOLT_LENGTH_M, SCREW_STAND_HEIGHT_M, screw_slot_xy
 from tools.run_electrode_placement import PlacementTrial, build_loaded_spec, compile_contact_model
 from yam_starter.core import Failed
 from yam_starter.hex_rgb import HEX_PERIOD
@@ -17,35 +17,40 @@ from yam_starter.rack_screw_pickup import pick_rack_screw
 
 
 class RackTrial(PlacementTrial):
+    grip_opening = .53
+
     def move_pose(self, pose):
         rotation = Rotation.from_quat(pose.wxyz, scalar_first=True).as_matrix()
         return self.move(np.asarray(pose.xyz), rotation=rotation, verify=.004, resolution=.002)
 
     def set_gripper(self, opened):
-        self.grip(.53 if opened else .09)
+        self.grip(self.grip_opening if opened else .09)
 
 
-def run_slot(trial, table_pose, stand, index):
-    row, column = divmod(index, len(STAND2_HOLE_Y_M))
-    rotation = Rotation.from_euler("z", stand["yaw_deg"], degrees=True)
-    xy = np.asarray(stand["center_m"]) + rotation.apply([.000013, -STAND2_HOLE_Y_M[column], 0.])[:2]
+def run_slot(trial, table_pose, stand, index, stand_asset):
+    row, column = divmod(index, 4)
+    xy = screw_slot_xy(stand, stand_asset)[column]
     head = (table_pose @ np.r_[xy, BOLT_LENGTH_M, 1.])[:3]
-    opening = (table_pose @ np.r_[xy, STAND2_HEIGHT_M, 1.])[:3]
+    opening = (table_pose @ np.r_[xy, SCREW_STAND_HEIGHT_M, 1.])[:3]
     inspection_yaw = np.arctan2(head[1], head[0])
     part = trial.model.body(f"piece_bolt_{index}").id
     start_z = float(trial.data.xpos[part, 2])
     report = {"slot": index + 1, "passed": False, "events": trial.events}
+    compact = stand_asset == "screw_stand"
+    trial.grip_opening = .39 if compact else .53
     try:
         pick_rack_screw(trial, head, opening, inspection_yaw, trial.phase,
                         head_radius=.01683 / np.sqrt(3.), shaft_radius=.004885,
-                        grasp_depth=.016 if index < 3 else .018,
-                        turn_bias=0. if row == 0 else -HEX_PERIOD)
+                        grasp_depth=.018 if compact or index >= 3 else .016,
+                        turn_bias=-HEX_PERIOD if compact or row != 0 else 0.)
         report["rgb_verified"] = True
     except Failed as exc:
         report["rgb_verified"] = False
         report["failure"] = str(exc)
     lift = float(trial.data.xpos[part, 2] - start_z)
     pads = len(trial.pad_contacts(part))
+    if report["rgb_verified"]:
+        trial.phase("sim_score", lift_mm=lift * 1000, pads_in_contact=pads)
     report.update(lift_mm=lift * 1000, pads_in_contact=pads, passed=report["rgb_verified"] and lift > .040 and pads == 2)
     return report
 
@@ -67,6 +72,7 @@ def main():
 
     args.output.mkdir(parents=True, exist_ok=True)
     layout = load("loaded-fixtures.json")
+    stand_asset = layout.get("screw_stand_asset", "stand2")
     loaded, table_pose = build_loaded_spec(scene, load("table.json"), load("cameras.json"), layout,
                                           args.asset_bank.resolve())
     model = compile_contact_model(loaded)
@@ -80,7 +86,7 @@ def main():
                 raise OSError(f"Could not open video for slot {slot}")
         trial = RackTrial(model, kinematics, spec, video)
         try:
-            result = run_slot(trial, table_pose, layout["screw_stands"][(slot - 1) // 4], slot - 1)
+            result = run_slot(trial, table_pose, layout["screw_stands"][(slot - 1) // 4], slot - 1, stand_asset)
             results.append(result)
             print(json.dumps(result), flush=True)
         finally:

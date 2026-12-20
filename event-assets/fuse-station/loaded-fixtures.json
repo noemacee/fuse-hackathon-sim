@@ -1,4 +1,5 @@
 {
+  "screw_stand_asset": "screw_stand",
   "screw_stands": [
     {"center_m": [0.125, 0.239], "yaw_deg": -90},
     {"center_m": [0.116, 0.174], "yaw_deg": -90}

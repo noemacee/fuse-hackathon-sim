@@ -29,11 +29,13 @@ def pick_brown_screw(station, source_prior, down_wxyz, on_phase):
     on_phase("locate", cap_m=cap.center.tolist())
     grasp = cap.center - [0., 0., .006]
     hover = grasp + [0., 0., .098]
+    on_phase("approach")
     move(hover)
     station.set_gripper(True)
+    on_phase("grasp")
     move(grasp)
     station.set_gripper(False)
-    on_phase("grasp")
+    on_phase("lift")
     move(grasp + [0., 0., .024])
     move(hover)
 
@@ -53,6 +55,7 @@ def pick_brown_screw(station, source_prior, down_wxyz, on_phase):
         raise Failed("RGB did not confirm the screw lifted with the gripper")
     on_phase("lift_verified", rgb_lift_mm=lift_m*1000)
 
+    on_phase("carry")
     move(hover + [-.056, -.018, .006])
     wrist = station.capture("wrist")
     after = held_cap(wrist, station.read_pose())

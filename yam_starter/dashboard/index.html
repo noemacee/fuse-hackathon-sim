@@ -24,6 +24,8 @@
               <option value="0.25">¼×</option>
               <option value="0.5" selected>½×</option>
               <option value="1">1×</option>
+              <option value="2">2×</option>
+              <option value="4">4×</option>
             </select>
           </label>
         </div>
@@ -62,6 +64,10 @@
                 </figcaption>
               </figure>
             </div>
+            <section id="subtasks" class="subtasks" aria-labelledby="subtasks-title" hidden>
+              <div class="section-head"><h2 id="subtasks-title">Simulation subtasks</h2></div>
+              <ul id="subtask-list"></ul>
+            </section>
             <section id="pose" class="pose-panel" aria-labelledby="pose-title" hidden>
               <div class="section-head">
                 <h2 id="pose-title">YAM pose</h2>
@@ -93,6 +99,7 @@
               <h2 id="policy-title">Policy graph</h2>
               <span class="run-status" id="run-state" role="status">Connecting</span>
             </div>
+            <div id="subtask-graph" class="graph subtask-graph" aria-label="Selected subtask workflow" hidden></div>
             <div
               id="graph"
               class="graph"

@@ -235,9 +235,26 @@ The saved table-to-arm placement is a single-pose estimate. The Real tab is an o
 .venv/bin/python -m tools.build_official_asset_bank ../hackathon-base/sim outputs/official-asset-bank
 ```
 
+For the photographed starting layout with one compact screw holder and two screws in its outer slots, set `STATION=event-assets/real-initial-scene` in the simulator command. Add `--loaded-fixtures "$STATION/loaded-fixtures.json" --captured-arm-start`. This scene includes the upright brass plate, two clear housings, and two electrodes. Its camera files use a four-tag overhead fit and a single stationary wrist observation with the saved table-to-arm transform. Fixture placement is estimated from the images.
+
+### Run subtasks from the dashboard
+
+With the official simulator serving the current scene on port 8128, start the dashboard from this checkout:
+
+```sh
+STATION=event-assets/real-current-scene
+YAM_OFFICIAL_SIM_URL=http://127.0.0.1:8128 \
+YAM_SIM_NATIVE_CAMERAS="$STATION/native-preview-cameras.json" \
+  ../hackathon-base/sim/.venv/bin/python -m yam_starter.console --port 8765 \
+  --sim tools.official_fuse_preview:sim --real tools.official_fuse_preview:real \
+  --sim-subtasks "$STATION" --preview-hz 4
+```
+
+Select a subtask to preview its graph or press **Run** to run it from a fresh scene. White screw pickup and brass lift use the captured scene. Brass stacking and the brown screw routines use their practice fixtures. White screw fastening is pending a thread engagement model.
+
 The printable fixture STLs are in `event-assets/fixtures`. The generator preserves their source orientation and writes standalone MuJoCo models in metres with the bottoms at Z=0. The collision models preserve the holder slot and the screw stand's four bores at 1 mm sampling resolution.
 
-After generating the bank, add `--loaded-fixtures event-assets/fuse-station/loaded-fixtures.json` to the simulator command to load two Stand2 racks with four head-up bolts each, the upright midplane in the brass holder, and the adjacent enclosure and electrode. The fixture positions are estimates from the photograph. If the overhead mount moves again, `tools.refit_official_overhead` computes its new pose from the fixed AprilTags while keeping the wrist calibration.
+After generating the bank, add `--loaded-fixtures event-assets/fuse-station/loaded-fixtures.json` to the simulator command to load two original screw holders with four head-up bolts each, the upright midplane in the brass holder, and the adjacent enclosure and electrode. Set `screw_stand_asset` to `stand2` in the fixture layout to use the wider rack. The pickup runner reads the same layout. The fixture positions are estimates from the photograph. If the overhead mount moves again, `tools.refit_official_overhead` computes its new pose from the fixed AprilTags while keeping the wrist calibration.
 
 ## Rehearse the brass electrode pickup
 
@@ -282,7 +299,18 @@ The nominal-fit run uses the 20.0 mm CAD thread collision diameter and a 20.5 mm
 
 The rehearsal uses the saved holder and housing positions. The YAM grips the plate's rim, turns it near-horizontal above the housing, opens its grip, then slides its lower finger free. MuJoCo checks the grip and scores the plate's center, tilt, and support after release. The output folder contains the replay, final camera frames, and a JSON report.
 
-## Pick up the white screws from the Stand2 racks
+### Dry-run the hardware pickup script on the photographed layout
+
+```sh
+../hackathon-base/sim/.venv/bin/python tools/real_brass_lift.py --dry-run --yes \
+  --station event-assets/real-initial-scene \
+  --holder event-assets/real-initial-scene/loaded-fixtures.json \
+  --clearance-mm 50 --staging-inset-mm 60
+```
+
+The arm turns down 60 mm closer to its base before approaching the holder, then lifts 50 mm. In dry-run the script uses i2rt's simulated robot. Its real jaw-stall and wrist RGB checks run only with the hardware adapter.
+
+## Pick up the white screws from the loaded racks
 
 ```sh
 ../hackathon-base/sim/.venv/bin/python -m tools.run_rack_screw_pickups ../hackathon-base/sim \
@@ -295,4 +323,4 @@ Each trial starts with the loaded scene. Overhead RGB locates the requested scre
 
 - Brown screw pickup and center-bore placement passed with RGB verification and the nominal-fit geometry above.
 - The brass plate settled on the clear housing 3.8 mm off center with 0.8° of tilt using the saved fixture poses and simulated contact feedback.
-- The Stand2 screw pickup passed all eight slots in separate runs. The RGB checks rejected an empty slot and a deliberately missed grasp.
+- The screw pickup passed all eight slots in separate runs on both the original holders and Stand2. The Stand2 RGB checks also rejected an empty slot and a deliberately missed grasp.

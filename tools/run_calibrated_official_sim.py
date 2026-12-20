@@ -160,6 +160,7 @@ def main():
     parser.add_argument("--loaded-fixtures", type=Path, help="Fixture placement in the table's AprilTag frame")
     parser.add_argument("--asset-bank", type=Path, default=Path("outputs/official-asset-bank"))
     parser.add_argument("--photographed-arm", action="store_true", help="White covers and an estimated ZED Mini mount")
+    parser.add_argument("--captured-arm-start", action="store_true", help="Start the simulated arm at the saved table capture pose")
     parser.add_argument("--port", type=int, default=8108)
     parser.add_argument("--layout", default="bin", choices=("bin", "kit"))
     args = parser.parse_args()
@@ -167,6 +168,8 @@ def main():
         parser.error("Choose the independent rig solve or the single-pose table registration")
     if args.loaded_fixtures and not args.table:
         parser.error("--loaded-fixtures requires the AprilTag table configuration")
+    if args.captured_arm_start and not args.table:
+        parser.error("--captured-arm-start requires the saved table capture")
     calibration = json.loads(args.calibration.read_text())
     table = json.loads(args.table.read_text()) if args.table else None
     fixtures = json.loads(args.loaded_fixtures.read_text()) if args.loaded_fixtures else None
@@ -179,8 +182,19 @@ def main():
     sim_root = args.official_sim.resolve()
     sys.path.insert(0, str(sim_root))
     from yam_sim import scene
+    from yam_sim.backends.sim import SimBackend
 
     original_build = scene.build_model
+    original_reset = SimBackend.reset
+
+    def reset_from_capture(backend, seed=None):
+        original_reset(backend, seed)
+        joints = [backend.model.joint(f"joint{i}").qposadr[0] for i in range(1, 7)]
+        actuators = [backend.model.actuator(f"joint{i}").id for i in range(1, 7)]
+        backend.data.qpos[joints] = table["q"]
+        backend.data.ctrl[actuators] = table["q"]
+        backend.data.qvel[:] = 0.
+        mujoco.mj_forward(backend.model, backend.data)
 
     def build_model(config=None):
         spec = scene.build_spec(config)
@@ -197,12 +211,15 @@ def main():
         return spec.compile()
 
     scene.build_model = build_model
+    if args.captured_arm_start:
+        SimBackend.reset = reset_from_capture
     server = sim_root / "scripts" / "arm_server.py"
     sys.argv = [str(server), "--sim", "--port", str(args.port), "--layout", args.layout]
     try:
         runpy.run_path(str(server), run_name="__main__")
     finally:
         scene.build_model = original_build
+        SimBackend.reset = original_reset
 
 
 if __name__ == "__main__":

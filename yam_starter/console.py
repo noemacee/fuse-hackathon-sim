@@ -24,7 +24,7 @@ from .recovery_agent import codex_advisor
 
 STATIC = Path(__file__).with_name("dashboard")
 SIM_VIEW_HZ = 16
-SIM_SPEEDS = (0.25, 0.5, 1.0)
+SIM_SPEEDS = (0.25, 0.5, 1.0, 2.0, 4.0)
 CONTACT_TEST_OFFSETS = {
     "fine_alignment": FINE_ALIGNMENT_OFFSET,
     "y_alignment": Y_ALIGNMENT_OFFSET,
@@ -35,8 +35,10 @@ CONTACT_TEST_OFFSETS = {
 class Session:
     def __init__(self, real=None, *, sim=None, allow_hardware=False, model=None, gripper_open_m=.06,
                  gripper_closed_m=0., contact_jams=1, recovery_effort=None, recovery_keychain=False,
-                 scenario="contact", contact_test="fine_alignment", camera_calibration=None):
+                 scenario="contact", contact_test="fine_alignment", camera_calibration=None, subtasks=None):
         self.real, self.sim, self.allow_hardware = real, sim, allow_hardware
+        self.subtasks = subtasks
+        self.task_catalog = {task["id"]: task for task in subtasks.catalog()} if subtasks else {}
         self.gripper_open_m, self.gripper_closed_m = gripper_open_m, gripper_closed_m
         self.advisor = codex_advisor(model, effort=recovery_effort, keychain=recovery_keychain) if model else None
         self.contact_jams = contact_jams
@@ -62,6 +64,8 @@ class Session:
             "contact_test": contact_test,
             "supports_contact": sim is None,
             "speed": 0.5,
+            "subtasks": list(self.task_catalog.values()), "subtask": next(iter(self.task_catalog), None),
+            "subtask_slot": None, "visited_phases": [], "phase_metrics": {}, "running_subtask": False,
         }
         self.last_frame = 0.
 
@@ -93,12 +97,12 @@ class Session:
                 speed = payload.get("speed")
                 if type(speed) not in (int, float) or speed not in SIM_SPEEDS:
                     raise ValueError("Unknown simulation speed.")
-                if state["mode"] != "sim" or self.sim is not None:
+                if state["mode"] != "sim" or (self.sim is not None and self.subtasks is None):
                     raise ValueError("Speed control uses the built-in simulator.")
                 state["speed"] = speed
                 return
             if command in {"pause", "resume"}:
-                if state["mode"] != "sim" or self.sim is not None:
+                if state["mode"] != "sim" or (self.sim is not None and not state["running_subtask"]):
                     raise ValueError("Pause uses the built-in simulator.")
                 expected = "running" if command == "pause" else "paused"
                 if state["status"] != expected:
@@ -115,6 +119,26 @@ class Session:
                 return
             if state["status"] in {"running", "pausing", "paused", "stopping", "calibrating", "loading"}:
                 raise ValueError("A workcell operation is already in progress.")
+            if command in {"select_subtask", "run_subtask"}:
+                task = self.task_catalog.get(payload.get("subtask"))
+                if state["mode"] != "sim" or task is None:
+                    raise ValueError("Choose an available simulation subtask.")
+                if command == "select_subtask":
+                    state.update(subtask=task["id"], phase=None, visited_phases=[], phase_metrics={},
+                                 status="ready", message="")
+                    return
+                if not task["enabled"]:
+                    raise ValueError(task.get("reason", "This subtask is unavailable."))
+                slots = task.get("slots", [])
+                slot = payload.get("slot", slots[0] if slots else None)
+                if slots and (type(slot) is not int or slot not in slots):
+                    raise ValueError("Choose an occupied rack slot.")
+                self.stop.clear()
+                state.update(subtask=task["id"], subtask_slot=slot, visited_phases=[], phase_metrics={},
+                             phase=None, status="running", message="", running_subtask=True,
+                             last_contact=None, recovery=None)
+                self.jobs.put(command)
+                return
             if command == "contact_test":
                 test = payload.get("contact_test")
                 if test not in (*CONTACT_TEST_OFFSETS, "jam_recovery"):
@@ -130,7 +154,8 @@ class Session:
                 state.update(mode=mode, calibration=None, completed=0, phase=None, step=None,
                              recovery=None, recovery_from=None, recovery_step=None, frame=0, message="", sensor="rgb",
                              last_contact=None, alignment=None, pickup=None, live_pose=None,
-                             camera_rotation_deg=0, control_page=None)
+                             camera_rotation_deg=0, control_page=None, visited_phases=[], phase_metrics={},
+                             running_subtask=False)
                 self.frames = {}
                 self.pose_images = {}
                 self.frame_index += 1
@@ -330,15 +355,48 @@ class Session:
                     status = self.snapshot()["status"]
                     if status not in {"complete", "blocked", "stopped"}:
                         recovered = {"message": ""} if status == "disconnected" else {}
-                        self.assign(status="ready" if allowed else "observe-only", **recovered)
+                        runnable = allowed or (not is_real and self.subtasks is not None)
+                        self.assign(status="ready" if runnable else "observe-only", **recovered)
             except InterruptedError:
                 station.stop()
                 raise
 
+    def subtask_job(self, settings):
+        previous_sim_time = None
+        deadline = monotonic()
+
+        def on_pose(trial):
+            nonlocal previous_sim_time, deadline
+            self.wait_for_simulation()
+            sim_time = trial.data.time
+            speed = self.snapshot()["speed"]
+            now = monotonic()
+            if previous_sim_time is not None:
+                deadline = max(deadline, now - .05) + (sim_time - previous_sim_time) / speed
+                self.stop.wait(max(0., deadline - now))
+            previous_sim_time = sim_time
+            self.wait_for_simulation()
+            self.publish(trial)
+
+        def on_phase(phase, **metrics):
+            self.wait_for_simulation()
+            with self.lock:
+                visited = self.state["visited_phases"]
+                self.state.update(phase=phase, phase_metrics=metrics,
+                                  visited_phases=[*visited, phase] if phase not in visited else visited)
+
+        passed, failure = self.subtasks.run(settings["subtask"], settings["subtask_slot"], on_pose=on_pose,
+                                            on_phase=on_phase, on_end=lambda trial: self.publish(trial, force=True))
+        self.check_stop()
+        self.assign(status="complete" if passed else "blocked",
+                    message=failure or ("" if passed else "The simulation score failed."))
+
     def process(self, command):
         settings = self.snapshot()
         try:
-            if settings["mode"] == "sim" and self.sim is None:
+            if command == "run_subtask":
+                self.subtask_job(settings)
+            elif settings["mode"] == "sim" and self.sim is None:
                 self.sim_job(command, settings)
             else:
                 self.adapter_job(command, settings)
@@ -350,6 +408,9 @@ class Session:
                 self.assign(status="disconnected", can_run=False, message=str(exc) or type(exc).__name__)
             else:
                 self.assign(status="blocked", message=str(exc) or type(exc).__name__)
+        finally:
+            if command == "run_subtask":
+                self.assign(running_subtask=False)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -458,6 +519,8 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--calibration", type=Path, help="Load camera calibration JSON for the built-in simulator")
     parser.add_argument("--sim", help="Event simulator context-manager factory, in module:factory form")
+    parser.add_argument("--sim-subtasks", type=Path, metavar="STATION", help="Enable subtasks for a loaded station folder")
+    parser.add_argument("--official-sim", type=Path, default=Path("../hackathon-base/sim"))
     parser.add_argument("--real", help="Event station context-manager factory, in module:factory form")
     parser.add_argument("--allow-hardware-motion", action="store_true")
     parser.add_argument("--preview-hz", type=int, choices=range(1, 16), metavar="1-15",
@@ -467,7 +530,7 @@ def main(argv=None):
     parser.add_argument("--contact-jams", type=int, choices=(0, 1, 2), default=1)
     parser.add_argument("--scenario", choices=("contact", "assembly", "brass_pickup"), default="contact")
     parser.add_argument("--contact-test", choices=(*CONTACT_TEST_OFFSETS, "jam_recovery"), default="fine_alignment")
-    parser.add_argument("--recovery-model", help="Codex model id, for example gpt-6.2-astra")
+    parser.add_argument("--recovery-model", help="Optional vision model id for recovery selection")
     parser.add_argument("--recovery-effort", choices=("low", "medium", "high"))
     parser.add_argument("--recovery-keychain", action="store_true", help="Use the macOS Keychain recovery API key")
     args = parser.parse_args(argv)
@@ -483,13 +546,18 @@ def main(argv=None):
             camera_calibration = SimCalibration.load(args.calibration)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
+    subtasks = None
+    if args.sim_subtasks:
+        from tools.sim_subtasks import SimSubtasks
+
+        subtasks = SimSubtasks(args.official_sim, args.sim_subtasks, Path("event-assets/fuse-station"))
     session = Session(load_factory(args.real) if args.real else None,
                       sim=load_factory(args.sim) if args.sim else None,
                       allow_hardware=args.allow_hardware_motion, model=args.recovery_model,
                       gripper_open_m=args.gripper_open_mm / 1000, gripper_closed_m=args.gripper_closed_mm / 1000,
                       contact_jams=args.contact_jams, recovery_effort=args.recovery_effort,
                       recovery_keychain=args.recovery_keychain, scenario=args.scenario, contact_test=args.contact_test,
-                      camera_calibration=camera_calibration)
+                      camera_calibration=camera_calibration, subtasks=subtasks)
     with ThreadingHTTPServer(("127.0.0.1", args.port), partial(Handler, session)) as server:
         Thread(target=server.serve_forever, daemon=True).start()
         print(f"YAM dashboard at http://127.0.0.1:{server.server_port}", flush=True)
